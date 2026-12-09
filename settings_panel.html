@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- Annotate settings window (WP10, cream/caramel style). Lua replaces the BOOT
+     marker with initial data, the current language's strings (BOOT.strings,
+     filled into [data-i18n]) and note_prompt_keys.js (IME guard). Changes go back
+     through webkit.messageHandlers.bianqianSettings and Lua writes them atomically.
+     No user-visible text lives in this file. —— 2026-12-01 -->
+<html><head><meta charset="utf-8"><style>
+:root{--bg:#FCF3DF;--card:#FFF8E7;--fg:#3a2a1a;--muted:#8a6a4a;--accent:#B85C1E;
+--line:#E7D3B4;--field:#fffaf0;--warn:#B94A48}
+@media (prefers-color-scheme: dark){:root{--bg:#2a211b;--card:#332821;--fg:#f2e6d8;
+--muted:#b49a80;--line:#4a3a2e;--field:#1f1914;--warn:#e07b72}}
+html,body{margin:0;background:var(--bg);color:var(--fg);
+font:13px -apple-system,"PingFang SC",sans-serif;-webkit-user-select:none}
+main{padding:14px 16px 10px;display:flex;flex-direction:column;gap:12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+h2{margin:0 0 6px;font-size:13px;font-weight:600}
+.hint{color:var(--muted);font-size:11.5px;line-height:1.5}
+code{font:11.5px ui-monospace,Menlo,monospace;background:var(--field);padding:0 3px;border-radius:3px}
+textarea{box-sizing:border-box;width:100%;height:44px;resize:none;margin:6px 0 4px;padding:6px 8px;
+border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--fg);
+font:12px ui-monospace,Menlo,monospace;outline:none;-webkit-user-select:text}
+textarea:focus{border-color:var(--accent)}
+.preview{font:12px ui-monospace,Menlo,monospace;white-space:pre-wrap;color:var(--muted);
+border-left:2px solid var(--line);padding-left:8px}
+.warn{color:var(--warn);font-size:11.5px;min-height:15px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.switch{position:relative;width:34px;height:20px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.switch span{position:absolute;inset:0;border-radius:10px;background:var(--line);transition:.15s}
+.switch span:before{content:"";position:absolute;width:16px;height:16px;left:2px;top:2px;
+border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:.15s}
+.switch input:checked+span{background:var(--accent)}
+.switch input:checked+span:before{transform:translateX(14px)}
+.swatches{display:flex;gap:8px;margin:4px 0 8px}
+.swatch{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;
+padding:0;outline:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+.swatch.on{border-color:var(--fg)}
+input[type=range]{flex:1;accent-color:var(--accent)}
+.sample{margin-top:8px;font:12px ui-monospace,Menlo,monospace}
+.sample mark{color:inherit;border-radius:2px;padding:0 1px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--fg);font:inherit;padding:3px 12px;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+footer{color:var(--muted);font-size:11px;text-align:center;padding-bottom:4px}
+</style></head><body><main>
+<section>
+  <div class="row"><h2 data-i18n="page.language" style="margin:0"></h2><div class="seg" id="lang"></div></div>
+</section>
+<section>
+  <h2 data-i18n="page.template.title"></h2>
+  <div class="hint" data-i18n="page.template.hint"></div>
+  <textarea id="tpl" spellcheck="false" placeholder='{i}. "{quote}" - {note}'></textarea>
+  <div class="warn" id="tplWarn"></div>
+  <div class="preview" id="tplPreview"></div>
+</section>
+<section>
+  <div class="row"><div><h2 data-i18n="page.drag.title"></h2>
+    <div class="hint" data-i18n="page.drag.hint"></div></div>
+  <label class="switch"><input type="checkbox" id="ux5"><span></span></label></div>
+</section>
+<section>
+  <h2 data-i18n="page.highlight.title"></h2>
+  <div class="swatches" id="swatches"></div>
+  <div class="row"><span class="hint" data-i18n="page.highlight.strength"></span><input type="range" id="alpha" step="2">
+    <span class="hint" id="alphaLabel"></span></div>
+  <div class="sample"><span data-i18n="page.highlight.sample_before"></span><mark id="sampleMark" data-i18n="page.highlight.sample_mark"></mark><span data-i18n="page.highlight.sample_after"></span></div>
+</section>
+<footer data-i18n="page.footer"></footer>
+</main><script>
+/*__BOOT__*/
+
+var STR = BOOT.strings || {};
+function t(key){ return Object.prototype.hasOwnProperty.call(STR, key) ? STR[key] : key; }
+Array.prototype.forEach.call(document.querySelectorAll("[data-i18n]"), function(el){
+  el.textContent = t(el.getAttribute("data-i18n"));
+});
+document.documentElement.lang = BOOT.language === "zh" ? "zh-Hans" : "en";
+
+var DEFAULT_TEMPLATE = '{i}. "{quote}" - {note}';
+var SAMPLES = [[t("page.sample.quote1"), t("page.sample.note1")], [t("page.sample.quote2"), t("page.sample.note2")]];
+function post(m){ try{ webkit.messageHandlers.bianqianSettings.postMessage(m); }catch(e){} }
+
+var langBox = document.getElementById("lang");
+(BOOT.languages || []).forEach(function(l){
+  var b = document.createElement("button");
+  b.textContent = l.label;
+  if (l.id === BOOT.language) b.className = "on";
+  b.addEventListener("click", function(){ if (l.id !== BOOT.language) post({action: "language", lang: l.id}); });
+  langBox.appendChild(b);
+});
+
+// 与 menubar_panel.lua P.checkTemplate 同一口径(python str.format 子集)
+function checkTemplate(t){
+  if (/^\s*$/.test(t)) return "default";
+  var s = t.replace(/\{\{/g, "").replace(/\}\}/g, ""), bad = false;
+  var rest = s.replace(/\{([^{}]*)\}/g, function(_, f){
+    var name = (f.match(/^[A-Za-z0-9_]*/) || [""])[0];
+    if (["i", "quote", "note"].indexOf(name) < 0) bad = true;
+    return "";
+  });
+  if (bad) return "unknown-field";
+  if (/[{}]/.test(rest)) return "unbalanced";
+  return "custom";
+}
+function render(t, i, q, n){
+  return t.replace(/\{\{|\}\}|\{(i|quote|note)\}/g, function(m, k){
+    if (m === "{{") return "{"; if (m === "}}") return "}";
+    return k === "i" ? String(i) : k === "quote" ? q : n;
+  });
+}
+var tpl = document.getElementById("tpl"), warn = document.getElementById("tplWarn"),
+    prev = document.getElementById("tplPreview");
+function refreshTemplate(){
+  var verdict = checkTemplate(tpl.value);
+  var effective = verdict === "custom" ? tpl.value : DEFAULT_TEMPLATE;
+  warn.textContent = verdict === "unknown-field" ? t("page.template.warn_unknown")
+    : verdict === "unbalanced" ? t("page.template.warn_unbalanced") : "";
+  prev.textContent = SAMPLES.map(function(s, k){ return render(effective, k + 1, s[0], s[1]); }).join("\n");
+}
+tpl.value = BOOT.template || "";
+tpl.addEventListener("input", function(e){
+  // 粘贴进来的换行压成空格; 选字途中不改 value(改了会打断输入法)
+  if (!e.isComposing && /\n/.test(tpl.value)) tpl.value = tpl.value.replace(/\n+/g, " ");
+  refreshTemplate(); post({action: "template", text: tpl.value});
+});
+refreshTemplate();
+
+var ux5 = document.getElementById("ux5");
+ux5.checked = BOOT.ux5 === true;
+ux5.addEventListener("change", function(){ post({action: "ux5", on: ux5.checked}); });
+
+var color = BOOT.color, alpha = BOOT.alpha;
+var sw = document.getElementById("swatches"), range = document.getElementById("alpha"),
+    label = document.getElementById("alphaLabel"), mark = document.getElementById("sampleMark");
+var bounds = BOOT.alphaRange || [0.1, 0.6];
+range.min = Math.round(bounds[0] * 100); range.max = Math.round(bounds[1] * 100);
+var outline = BOOT.mode === "outline";
+function hexToRgba(h, a){
+  var n = parseInt(h.slice(1), 16);
+  return "rgba(" + (n >> 16 & 255) + "," + (n >> 8 & 255) + "," + (n & 255) + "," + a + ")";
+}
+function paint(){
+  Array.prototype.forEach.call(sw.children, function(b){
+    b.classList.toggle("on", b.dataset.hex.toUpperCase() === color.toUpperCase());
+  });
+  range.value = Math.round(alpha * 100);
+  label.textContent = Math.round(alpha * 100) + "%";
+  if (outline) { mark.style.background = "none"; mark.style.boxShadow = "inset 0 0 0 1.5px " + hexToRgba(color, alpha); }
+  else { mark.style.background = hexToRgba(color, alpha); }
+}
+BOOT.presets.forEach(function(p){
+  var b = document.createElement("button");
+  b.className = "swatch"; b.title = t(p.name); b.dataset.hex = p.hex; b.style.background = p.hex;
+  b.addEventListener("click", function(){ color = p.hex; paint(); post({action: "marker", hex: color, alpha: alpha}); });
+  sw.appendChild(b);
+});
+range.addEventListener("input", function(){ alpha = range.value / 100; paint(); });
+range.addEventListener("change", function(){ post({action: "marker", hex: color, alpha: alpha}); });
+paint();
+
+// Esc 关窗; 选字中的 Esc 只属于输入法(noteKeyAction 守卫)。Enter 在 textarea 里就是换行。
+var lastEnd = null;
+document.addEventListener("compositionend", function(){ lastEnd = Date.now(); }, true);
+document.addEventListener("keydown", function(e){
+  var act = noteKeyAction(e, lastEnd, Date.now());
+  if (act === "cancel"){ e.preventDefault(); post({action: "close"}); }
+  // 模版是"单行"契约: 不选字时的 Enter 不插换行(选字确认的 Enter 归输入法, 不拦)
+  else if (act === "submit" && e.target === tpl){ e.preventDefault(); }
+}, true);
+</script></body></html>
