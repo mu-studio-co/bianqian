@@ -1,4 +1,6 @@
-# Annotate (便签回帖)
+# Bianqian 便签
+
+**Annotate and reply in one go — in iTerm2 + Claude Code.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
