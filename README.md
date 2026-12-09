@@ -16,7 +16,7 @@ notes back into the prompt in one go.
 > ⭐ **Help bianqian reach 75 stars.** At 75, we will prepare its
 > [`homebrew-core`](https://github.com/Homebrew/homebrew-core) submission.
 >
-> 🎬 **Demo GIF:** coming soon · 🧋 **Buy Me a Milktea:** link coming soon
+> 🎬 **Demo GIF:** coming soon · 🧋 **[Buy Me a Milk Tea](https://ko-fi.com/mustudio233)**
 
 ## Quick start (English)
 
