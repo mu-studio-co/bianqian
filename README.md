@@ -3,6 +3,7 @@
 **Annotate and reply in one go — in iTerm2 + Claude Code.**
 
 > Built on [Hammerspoon](https://www.hammerspoon.org) — after install you'll see a hammer icon 🔨 in your menu bar next to the note icon. That's Hammerspoon, the engine that draws the overlay; it's expected and safe.
+>
 > 基于 [Hammerspoon](https://www.hammerspoon.org) 实现——安装后菜单栏会多一个锤子图标 🔨（在便签图标旁边），那是负责绘制悬浮层的引擎，属正常现象。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
