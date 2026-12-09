@@ -44,6 +44,11 @@ menu bar right away. It saves a small JSON file to your Desktop with line number
 timings, statuses and one-time salted row hashes only — never your text — so it is
 safe to send to the maintainers.
 
+The menu bar shows just the note icon: Bianqian hides Hammerspoon's own hammer
+icon, and the note menu carries **Reload Engine** and **Hammerspoon Console…**
+instead. To bring the hammer back, turn off **Hide Hammerspoon Icon** in
+**Settings…**.
+
 ---
 
 以下为中文说明。
@@ -105,13 +110,18 @@ safe to send to the maintainers.
 - **批注清单**：每条显示截断的引文，点一下就在终端里展开那张便签卡片；已滚出屏幕或
   已失效的条目置灰；
 - **发射回灌 / 清空便签**：与 `⌘⇧S` / `⌘⇧X` 完全同一条链路，清空前会先确认；
-- **划拉建签**开关、**设置…**、重载配置、打开本 README；
+- **划拉建签**开关、**设置…**、**重载引擎**；
+- 一行灰字热键提示（选中文字 ⌘⇧A 建签）和 **完整说明…**（打开 GitHub 上的这份说明）；
 - **导出诊断…**：高亮落错行时马上点它，桌面会多一个 `annotate-diagnostics-*.json`
   （只有行号、时间、状态和每次导出换盐的行 hash，不含任何正文），发给维护者即可。
   诊断常开、只追加写 `runtime/diag/capture.jsonl`（约保留最近 50 条），不额外调 iTerm2 API。
+- **Hammerspoon 控制台…**：垫在菜单最底，排错用。
+
+菜单栏只留这一枚便签：便签会隐藏 Hammerspoon 自己的锤子图标（重载、控制台都已搬进便签菜单）。
+想找回锤子，在「设置…」里关掉「隐藏 Hammerspoon 图标」即可；万一便签加载失败，锤子会自动恢复。
 
 「设置…」小窗里可以改这些，改动自动保存、即时生效，`Esc` 关闭：
-界面语言（默认英文，可切中文）、回灌行模版（带实时预览）、划拉建签开关、高亮颜色与浓度。
+界面语言（默认英文，可切中文）、回灌行模版（带实时预览）、划拉建签开关、隐藏 Hammerspoon 图标、高亮颜色与浓度。
 
 原来的 `⌥ Option` 拖选 + `⌘⇧A` 路径完整保留：
 
@@ -142,6 +152,11 @@ safe to send to the maintainers.
 
 `mode` 可选 `fill`（默认）或 `outline`（只画框）；默认填色 alpha 为 `0.28`，默认描边
 alpha 为 `0.92`。颜色须为六位十六进制；坏配置会安全回退到默认暗橙填色。
+
+色板只列五色：焦糖 `#B85C1E`（默认，深浅色都 0.28）和
+苹果蓝 `#0a84ff`、堇紫 `#7c6cff`、珊瑚 `#ff7a59`、青碧 `#14b8a6`（浅色 0.20、深色 0.28，
+跟随系统外观）。点色块会写入 `"preset"` 并清掉手调浓度；之后拖浓度滑杆，手调值优先。
+描边模式不套用预设浓度。手写的任意 `color` 照旧可用。
 
 ## 批注回灌格式
 

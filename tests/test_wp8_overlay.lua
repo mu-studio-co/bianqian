@@ -48,6 +48,7 @@ hs = {
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = source:match("^(.*)/tests/[^/]+$") or "."
 local controller = dofile(root .. "/overlay_controller.lua")
+controller._testGlassPin(false) -- glass-ui 便签钉另由 test_glass_ui.lua 管, 这里保持一行一画布口径
 local frame = { x = 100, y = 200, w = 720, h = 420 }
 local stateData = {
   session_id = "wp8-test",
@@ -414,4 +415,27 @@ cardCanvas.callback(cardCanvas, "mouseDown", "toggle")
 assert(controller._testExpanded().bottom01 ~= true, "点卡片收起")
 
 controller._testClear()
+-- accent-palette(12/09): 渲染取 alpha = 手调 > 预设(仅 fill, 跟深浅) > 默认
+do
+  local A = controller._testMarkerAppearance
+  assert(A({ marker = { preset = "blue", color = "#0A84FF" } }, "light").color.alpha == 0.20)
+  assert(A({ marker = { preset = "blue", color = "#0A84FF" } }, "dark").color.alpha == 0.28)
+  assert(A({ marker = { preset = "caramel", color = "#B85C1E" } }, "light").color.alpha == 0.28, "焦糖浅色也 0.28")
+  assert(A({ marker = { preset = "blue", color = "#0A84FF", alpha = 0.45 } }, "light").color.alpha == 0.45, "手调优先")
+  assert(A({ marker = { preset = "blue", color = "#123456" } }, "light").color.alpha == 0.28, "对不上回默认")
+  local o = A({ marker = { mode = "outline", preset = "blue", color = "#0A84FF" } }, "light")
+  assert(o.color.alpha == 0.92, "outline 不吃预设 alpha")
+  -- 不传 style 时现读系统外观(hs.host.interfaceStyle: "Dark" / nil)
+  local savedHost = hs.host
+  hs.host = { interfaceStyle = function() return "Dark" end }
+  assert(A({ marker = { preset = "teal", color = "#14B8A6" } }).color.alpha == 0.28, "系统深色")
+  hs.host = { interfaceStyle = function() return nil end }
+  assert(A({ marker = { preset = "teal", color = "#14B8A6" } }).color.alpha == 0.20, "系统浅色")
+  hs.host = { interfaceStyle = function() error("boom") end }
+  assert(A({ marker = { preset = "teal", color = "#14B8A6" } }).color.alpha == 0.20, "取外观失败按浅色不崩")
+  hs.host = savedHost
+  -- 旧配置(无 preset)照旧
+  assert(A({ marker = { color = "#4A7FB5" } }, "dark").color.alpha == 0.28 and A({}, "light").color.hex == "#B85C1E")
+end
+
 print("WP8/WP9/WP3 overlay contract ok")

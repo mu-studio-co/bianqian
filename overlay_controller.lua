@@ -35,7 +35,6 @@ local APPEARANCE_PATH = ROOT .. "/appearance.json"
 local PANEL_PATH = ROOT .. "/menubar_panel.lua"
 local SETTINGS_HTML_PATH = ROOT .. "/settings_panel.html"
 local TEMPLATE_PATH = ROOT .. "/template.txt"
-local README_PATH = ROOT .. "/README.md"
 -- 面板加载失败绝不拖垮 overlay 本体: 没有菜单栏图标, 热键照常。
 local panelOk, Panel = pcall(dofile, PANEL_PATH)
 if not panelOk then Panel = nil end
@@ -172,7 +171,13 @@ local function readJson(path)
   return nil
 end
 
-local function markerAppearanceFromConfig(config)
+-- accent-palette: 系统外观(深/浅)决定预设色的 fill 透明度; 每次渲染现读, 切外观下一次刷新即生效。
+function K.systemStyle()
+  local ok, style = pcall(function() return hs.host and hs.host.interfaceStyle and hs.host.interfaceStyle() end)
+  return (ok and style == "Dark") and "dark" or "light"
+end
+
+local function markerAppearanceFromConfig(config, style)
   config = type(config) == "table" and config or {}
   local marker = type(config.marker) == "table" and config.marker or config
   local mode = marker.mode == "outline" and "outline" or DEFAULT_MARKER.mode
@@ -181,7 +186,10 @@ local function markerAppearanceFromConfig(config)
       or DEFAULT_MARKER.color
   local defaultAlpha = mode == "fill"
       and DEFAULT_MARKER.fill_alpha or DEFAULT_MARKER.outline_alpha
-  local alpha = tonumber(marker.alpha) or defaultAlpha
+  -- 手调 alpha 优先 > 预设(仅 fill, 且预设名与颜色对得上) > 默认
+  local alpha = tonumber(marker.alpha)
+      or (mode == "fill" and Panel and Panel.presetAlpha(marker.preset, color, style or K.systemStyle()))
+      or defaultAlpha
   local strokeWidth = tonumber(marker.stroke_width) or DEFAULT_MARKER.stroke_width
   return {
     mode = mode,
@@ -191,7 +199,7 @@ local function markerAppearanceFromConfig(config)
 end
 
 local function markerAppearance()
-  return markerAppearanceFromConfig(readJson(APPEARANCE_PATH))
+  return markerAppearanceFromConfig(readJson(APPEARANCE_PATH), K.systemStyle())
 end
 
 -- 语言每次现读 appearance.json: 设置窗一切换, 菜单/提示下一次就用新语言。
@@ -525,6 +533,8 @@ local function notify(text)
 end
 
 local function destroyCanvas(canvas)
+  -- glass-ui ②: 玻璃卡是单窗复用的 webview 代理, "删"只是放手; 本帧没人认领才在收尾时藏
+  if canvas and canvas.isCardProxy then canvas:delete(); return end
   if canvas then canvas:hide(); canvas:delete() end
 end
 
@@ -537,6 +547,10 @@ local function clearDrawing()
   state.highlightCanvases = {}
   for _, canvas in pairs(state.noteCanvases) do destroyCanvas(canvas) end
   state.noteCanvases = {}
+  if K.cardSweep then K.cardSweep() end
+  if K.syncCardDismissTap then K.syncCardDismissTap() end
+  state.pinHot = nil
+  if K.pinGraceTimer then K.pinGraceTimer:stop(); K.pinGraceTimer = nil end
   state.highlightItems = {}
   state.noteBase = {}
   state.predictedDy = 0
@@ -1224,8 +1238,17 @@ local function ensureTracker(sessionId, anchors)
   return true
 end
 
+-- glass-ui ②(用户 12/09 批"点一次开一张"): 单窗复用 → 同时只展开一张; 展开新的即收起旧的。
+function K.expandOnly(anchorId)
+  for id in pairs(state.expanded) do
+    if id ~= anchorId then state.expanded[id] = nil; state.deleteArmed[id] = nil end
+  end
+  state.expanded[anchorId] = true
+end
+
 local function toggleAnchor(anchorId)
-  state.expanded[anchorId] = not (state.expanded[anchorId] == true)
+  if state.expanded[anchorId] == true then state.expanded[anchorId] = nil
+  else K.expandOnly(anchorId) end
   scheduleRefresh()
 end
 
@@ -1258,6 +1281,137 @@ local function colorKey(color)
 end
 
 -- UX#9: 先算"画什么"(plan), 再决定新建还是平移复用已有 canvas。
+-- —— glass-ui ③ 便签钉 + 高亮圆角(12/09, 交接稿 §1/§2/§4; canvas 近似, 不进 webview) ——
+-- 钉: 句尾(最后一行可见 span 右端)+4px 的 26px 玻璃圆钮, 行内竖直居中; 出窗右缘往里收。
+-- 点击通透性 > 阴影(评审 12/09 B 案法理): canvas 只比圆钮各大 2px, 阴影收成 2px 软边。
+-- 点钉 = 点高亮(toggleAnchor), 作为额外一项挂进高亮 items, 平移复用/滚轮预测/输入窗遮挡全同路。
+K.HL_RADIUS = 4
+-- 深色玻璃高光共用表(用户 12/09 真机试衣间拍板"减半档": hi-top 0.28→0.14, sheen 0.14→0.07)。
+-- 胶囊 promptHtml 与便签卡 K.cardHtml 两处 CSS 同源取值; 设置页静态 CSS 由测试钉成同值。
+K.GLASS_DARK = { hiTop = 0.14, sheen = 0.07 }
+K.PIN_D = 26
+K.PIN_PAD = 2
+K.PIN_GAP = 4
+K.PIN_HOVER = 1.15
+K.PIN_GLASS = {
+  light = { fill = { white = 1, alpha = 0.78 }, stroke = { white = 1, alpha = 0.65 },
+            icon = { hex = "#48484F", alpha = 1 }, shadow = { red = 30 / 255, green = 30 / 255, blue = 60 / 255, alpha = 0.18 } },
+  dark = { fill = { red = 40 / 255, green = 40 / 255, blue = 52 / 255, alpha = 0.72 }, stroke = { white = 1, alpha = 0.16 },
+           icon = { hex = "#E6E6EA", alpha = 1 }, shadow = { white = 0, alpha = 0.45 } },
+}
+
+-- 铅笔图标(Lucide pencil, 24 网格)按 13px 缩放进圆心; 弧段用折线近似。
+function K.pinIcon(size, color)
+  local s, o = 13 / 24, (size - 13) / 2
+  local function pts(list)
+    local out = {}
+    for _, p in ipairs(list) do table.insert(out, { x = o + p[1] * s, y = o + p[2] * s }) end
+    return out
+  end
+  local stroke = { strokeColor = color, strokeWidth = 2.4 * s, strokeCapStyle = "round",
+                   strokeJoinStyle = "round", action = "stroke", type = "segments" }
+  local line = { coordinates = pts({ { 12, 20 }, { 21, 20 } }) }
+  local body = { closed = true, coordinates = pts({ { 16.5, 3.5 }, { 18.2, 2.9 }, { 19.9, 4.1 },
+    { 20.1, 5.9 }, { 19.5, 6.5 }, { 7, 19 }, { 3, 20 }, { 4, 16 } }) }
+  for k, v in pairs(stroke) do line[k] = v; body[k] = v end
+  line.id, body.id = "pin-icon-line", "pin-icon-body"
+  return line, body
+end
+
+K.pinOn = true -- 测试口: 老套件按"一行一画布"数 canvas, 关钉保持原口径; 钉另有专门套件
+function K.planPin(anchor, spans, windowFrame, geometry)
+  if not K.pinOn then return nil end
+  local last
+  for _, span in ipairs(spans or {}) do
+    local x, w, row = tonumber(span.x), tonumber(span.w), tonumber(span.visible_row)
+    if x and w and row and (not last or row > last.row or (row == last.row and x + w > last.x + last.w)) then
+      last = { x = x, w = w, row = row }
+    end
+  end
+  if not last then return nil end
+  local size = K.PIN_D + 2 * K.PIN_PAD
+  local x = last.x + last.w + K.PIN_GAP - K.PIN_PAD
+  x = math.max(0, math.min(x, windowFrame.w - size))
+  local y = geometry.top + last.row * geometry.cellH + geometry.cellH / 2 - size / 2
+  local style = K.systemStyle()
+  local g = K.PIN_GLASS[style]
+  local c = size / 2
+  local circle = {
+    type = "circle", id = "pin-" .. anchor.id, center = { x = c, y = c }, radius = K.PIN_D / 2,
+    action = "strokeAndFill", fillColor = g.fill, strokeColor = g.stroke, strokeWidth = 1,
+    withShadow = true, shadow = { blurRadius = K.PIN_PAD, color = g.shadow, offset = { h = -1, w = 0 } },
+    trackMouseDown = true, trackMouseEnterExit = true,
+  }
+  local rect = { x = windowFrame.x + x, y = windowFrame.y + y, w = size, h = size }
+  return {
+    pin = true, rect = rect, elements = { circle, K.pinIcon(size, g.icon) },
+    sig = string.format("pin|%.2f|%.2f|%s", rect.x, rect.w, style),
+  }
+end
+
+-- hover: 圆钮放大到 1.15(交接稿 §2 动效), 图标不动; 封顶不超过 canvas(各 2px 余量)。
+function K.pinGrow(canvas, on)
+  local r = on and math.min(K.PIN_D * K.PIN_HOVER, K.PIN_D + 2 * K.PIN_PAD) / 2 or K.PIN_D / 2
+  pcall(function() canvas:elementAttribute(1, "radius", r) end)
+end
+
+-- glass-ui 二期(用户 真机首验后批, 12/09): 钉改悬停现身——常驻会压住行内后续文字。
+-- 平时钉 canvas 隐藏(不在屏上 = 不挡任何点击); 悬停在该锚任一高亮行(或钉本身)时淡入,
+-- 离开留 0.25s 宽限再淡出(给鼠标从高亮挪到钉的路)。悬停只借高亮已有元素的
+-- enter/exit, 命中区一个像素不扩。"顺手 show"的三条路(新建/平移复用/滚轮预测)都认 K.pinShown。
+K.PIN_FADE_IN = 0.12
+K.PIN_FADE_OUT = 0.15
+K.PIN_GRACE = 0.25
+state.pinHot = nil
+
+function K.pinShown(anchorId) return state.pinHot ~= nil and state.pinHot == anchorId end
+
+function K.pinCanvasOf(anchorId)
+  local canvases, items = state.highlightCanvases[anchorId], state.highlightItems[anchorId]
+  if not canvases or not items then return nil end
+  for i, item in ipairs(items) do
+    if item.pin then return canvases[i] end
+  end
+  return nil
+end
+
+-- 重画时防"钉卡在显示态": 画布在鼠标底下重建, 系统未必补发 exit。重画时按鼠标实际
+-- 位置核一次(只读 hs.mouse, 零 AX): 不在该锚任何高亮行/钉的范围内 → 熄。拿不到位置就不动。
+function K.pinCheckHot(anchorId, items)
+  if state.pinHot ~= anchorId then return end
+  local ok, pos = pcall(function() return hs.mouse and hs.mouse.absolutePosition() end)
+  if not ok or type(pos) ~= "table" then return end
+  for _, it in ipairs(items or {}) do
+    local r = it.rect
+    if pos.x >= r.x and pos.x <= r.x + r.w and pos.y >= r.y and pos.y <= r.y + r.h then return end
+  end
+  state.pinHot = nil
+end
+
+function K.pinReveal(anchorId, on)
+  if K.pinGraceTimer then K.pinGraceTimer:stop(); K.pinGraceTimer = nil end
+  if on then
+    if state.pinHot and state.pinHot ~= anchorId then
+      local old = K.pinCanvasOf(state.pinHot)
+      if old then pcall(function() old:hide(K.PIN_FADE_OUT) end) end
+    end
+    if state.pinHot ~= anchorId then
+      state.pinHot = anchorId
+      local pin = K.pinCanvasOf(anchorId)
+      if pin then pcall(function() pin:show(K.PIN_FADE_IN) end) end
+    end
+    return
+  end
+  if state.pinHot ~= anchorId then return end
+  K.pinGraceTimer = hs.timer.doAfter(K.PIN_GRACE, function()
+    K.pinGraceTimer = nil
+    if state.pinHot ~= anchorId then return end
+    state.pinHot = nil
+    local pin = K.pinCanvasOf(anchorId)
+    if pin then pcall(function() pin:hide(K.PIN_FADE_OUT) end) end
+  end)
+end
+
 local function planHighlights(anchor, windowFrame, geometry, marker, tracking)
   local spans = selectionSpansForRender(anchor, windowFrame, geometry, tracking)
   if not spans then return nil end
@@ -1281,6 +1435,7 @@ local function planHighlights(anchor, windowFrame, geometry, marker, tracking)
           fillColor = { white = 1, alpha = 0.001 },
           trackMouseDown = true,
           trackMouseByBounds = true,
+          trackMouseEnterExit = true, -- 二期: 只为钉的悬停现身, 边界不变
         },
       }
       local element = {
@@ -1294,6 +1449,8 @@ local function planHighlights(anchor, windowFrame, geometry, marker, tracking)
       },
       trackMouseDown = true,
       trackMouseByBounds = true,
+      trackMouseEnterExit = true,
+      roundedRectRadii = { xRadius = K.HL_RADIUS, yRadius = K.HL_RADIUS }, -- glass-ui 4px 圆角
       }
       if marker.mode == "fill" then
         element.action = "fill"
@@ -1325,6 +1482,8 @@ local function planHighlights(anchor, windowFrame, geometry, marker, tracking)
     ::continue::
   end
   if #items == 0 then return nil end
+  local pin = K.planPin(anchor, spans, windowFrame, geometry)
+  if pin and not hiddenByNotePrompt(pin.rect) then table.insert(items, pin) end
   return items
 end
 
@@ -1335,18 +1494,23 @@ local function createHighlightCanvases(anchor, items)
       :level(hs.canvas.windowLevels.overlay)
       :behavior({ "canJoinAllSpaces", "stationary" })
       :appendElements(table.unpack(item.elements))
-      :mouseCallback(function(_, message)
-        if message == "mouseDown" then K.noteOwnClick(); toggleAnchor(anchor.id) end
+      :mouseCallback(function(c, message)
+        if message == "mouseDown" then K.noteOwnClick(); toggleAnchor(anchor.id)
+        elseif message == "mouseEnter" or message == "mouseExit" then
+          local on = message == "mouseEnter"
+          K.pinReveal(anchor.id, on)
+          if item.pin then K.pinGrow(c, on) end -- 只放大圆钮, 不动窗口/命中区
+        end
       end)
       :clickActivating(false)
-      :show()
+    if not item.pin or K.pinShown(anchor.id) then canvas:show() end
     table.insert(canvases, canvas)
   end
   return canvases
 end
 
 -- 外观完全相同、每行位移一致 → 把已有 canvas 平移过去(不删不建)。
-local function reuseShifted(previous, items)
+local function reuseShifted(previous, items, anchorId)
   if type(previous) ~= "table" or type(previous.items) ~= "table"
       or #previous.items ~= #items or #previous.canvases ~= #items then
     return false
@@ -1363,7 +1527,9 @@ local function reuseShifted(previous, items)
       if dy ~= 0 or previous.shifted then
         canvas:topLeft({ x = items[i].rect.x, y = items[i].rect.y })
       end
-      if previous.hidden then canvas:show() end
+      if items[i].pin then -- 钉的显隐只认悬停态(重画时 pinCheckHot 可能刚熄掉它)
+        if K.pinShown(anchorId) then canvas:show() else canvas:hide() end
+      elseif previous.hidden then canvas:show() end
     end
   end)
   return ok
@@ -1422,6 +1588,7 @@ end
 
 function K.paintDelete(canvas, armed)
   if not canvas then return end
+  if canvas.isCardProxy then return K.cardArm(armed) end
   pcall(function()
     canvas:elementAttribute(K.CARD.delete, "fillColor", armed and COLORS.delete or COLORS.paper)
     canvas:elementAttribute(K.CARD.delete, "strokeColor", armed and COLORS.delete or COLORS.paperStroke)
@@ -1431,6 +1598,277 @@ function K.paintDelete(canvas, armed)
   end)
 end
 
+function K.runDelete(sessionId, anchorId)
+  runBridge({ "delete", sessionId, anchorId }, function(result)
+    if result.ok then state.expanded[anchorId] = nil; scheduleRefresh()
+    else reportError(result) end
+  end)
+end
+
+-- —— glass-ui ② 展开便签: 玻璃卡(12/09, 交接稿 §1-§4; 评审 12/09 拍板 B/C/D) ————————
+-- 单个 webview 复用(同时只展开一张, 用户 批); 窗口四周只留 8px 阴影位(点击通透 > 阴影,
+-- 阴影收紧到 8px 内)。高度自适应: 页面量完回报, Lua 记下按真高重排一次。
+-- 不抢焦点: nonactivating + 不收键盘; 页面任何按下先报 touch 记"本方点击"(UX#14 同路)。
+-- 删除仍是 UX#13 两步确认; 引文单行省略; 按钮银白/石墨, 不跟 accent。
+-- webview 建不起来 → 退回 canvas 纸卡(旧皮), 功能不缺。
+K.GLASS_CARD_W = 290
+K.GLASS_CARD_MARGIN = 8
+K.GLASS_CARD_H0 = 96
+K.GLASS_CARD_HMAX = 360
+K.card = { hs = {}, claimed = false }
+
+function K.cardHtml(payload)
+  local data = (hs.json.encode(payload) or "{}"):gsub("<", "\\u003c")
+  return [[<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--glass-bg:rgba(255,255,255,0.78);--glass-border:rgba(255,255,255,0.65);
+--hi-top:rgba(255,255,255,0.95);--hi-bot:rgba(255,255,255,0.3);
+--shadow:0 3px 8px rgba(30,30,60,.16),0 1px 3px rgba(30,30,60,.08);
+--sheen:linear-gradient(160deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,0) 42%);
+--text:#1d1d1f;--muted:#5a5a60;--icon:#3a3a40;--btn-bg:rgba(255,255,255,.35);--btn-hover:rgba(255,255,255,.7);--del:#d1293d}
+@media (prefers-color-scheme: dark){:root{--glass-bg:rgba(40,40,52,0.72);--glass-border:rgba(255,255,255,0.16);
+--hi-top:rgba(255,255,255,]] .. K.GLASS_DARK.hiTop .. [[);--hi-bot:rgba(255,255,255,0.06);--shadow:0 3px 8px rgba(0,0,0,.4);
+--sheen:linear-gradient(160deg,rgba(255,255,255,]] .. K.GLASS_DARK.sheen .. [[) 0%,rgba(255,255,255,0) 40%);
+--text:#f5f5f7;--muted:#b8b8c2;--icon:#e6e6ea;--btn-bg:rgba(255,255,255,.1);--btn-hover:rgba(255,255,255,.22)}}
+html,body{margin:0;background:transparent;overflow:hidden;color:var(--text);
+font-family:-apple-system,"PingFang SC",Inter,sans-serif;-webkit-user-select:none;cursor:default}
+.glass{position:relative;background:var(--glass-bg);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+border:1px solid var(--glass-border);box-shadow:var(--shadow),inset 0 1px 0 var(--hi-top),inset 0 -1px 0 var(--hi-bot)}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--sheen);pointer-events:none}
+.pop{animation:pop .28s cubic-bezier(.2,.9,.3,1.25) both}
+@keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.92)}to{opacity:1;transform:none}}
+.note{position:absolute;left:8px;top:8px;width:290px;box-sizing:border-box;padding:12px 12px 16px 16px;
+border-radius:22px;display:flex;flex-direction:column;gap:6px;line-height:1.5}
+.head{position:relative;display:flex;align-items:center;gap:6px}
+.quote{flex:1;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.body{position:relative;font-size:15px;white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto}
+.ib{width:30px;height:30px;flex:none;border-radius:15px;border:0;padding:0;background:var(--btn-bg);color:var(--icon);
+display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s,color .15s,width .15s;font:inherit}
+.ib:hover{background:var(--btn-hover)}
+.ib.del:hover{color:var(--del)}
+.ib.del.armed{width:auto;padding:0 12px;background:var(--del);color:#fff;font-size:12px;font-weight:600}
+.hint{font-size:11px;color:var(--muted);display:none}
+.armed-on .hint{display:block}
+</style></head><body><div class="glass pop note" id="card"><div class="head">
+<div class="quote" id="q"></div>
+<button class="ib" id="min"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg></button>
+<button class="ib del" id="del"></button></div>
+<div class="body" id="b"></div><div class="hint" id="h"></div></div><script>
+var data = ]] .. data .. [[;
+var TRASH = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>';
+function post(m){ try{ webkit.messageHandlers.bianqianCard.postMessage(m); }catch(e){} }
+var card = document.getElementById("card"), del = document.getElementById("del");
+document.getElementById("q").textContent = "\u300c" + data.quote + "\u300d";
+document.getElementById("b").textContent = data.note;
+document.getElementById("min").title = data.t.collapse;
+document.getElementById("h").textContent = data.t.again;
+function setArmed(on){
+  del.classList.toggle("armed", !!on); card.classList.toggle("armed-on", !!on);
+  if (on){ del.textContent = data.t.confirm; del.title = ""; } else { del.innerHTML = TRASH; del.title = data.t.del; }
+  measure();
+}
+// auto height: report card height (number only)
+function measure(){ var done = false; function go(){ if (!done){ done = true; post({action: "size", h: card.offsetHeight}); } }
+  requestAnimationFrame(go); setTimeout(go, 50); }
+// any press reports touch first: own-click marker for UX#14 focus guard
+document.addEventListener("mousedown", function(){ post({action: "touch"}); }, true);
+document.getElementById("min").addEventListener("click", function(e){ e.stopPropagation(); post({action: "collapse"}); });
+del.addEventListener("click", function(e){ e.stopPropagation(); post({action: "delete"}); });
+// card body click does nothing: only the - button collapses; clicks outside the card dismiss it (phase 4)
+setArmed(data.armed);
+</script></body></html>]]
+end
+
+function K.cardJs(fn, arg)
+  local view = K.card.view
+  if not view then return end
+  local ok, encoded = pcall(hs.json.encode, { v = arg })
+  if ok and encoded then
+    pcall(function() view:evaluateJavaScript(fn .. "((" .. encoded .. ").v)") end)
+  end
+end
+
+function K.cardArm(armed)
+  K.card.armed = armed == true
+  K.cardJs("setArmed", armed == true)
+end
+
+function K.cardMessage(body)
+  -- 卡藏起时 sweep 已清 anchorId → 迟到消息在此落空(Lua 单线程, 渲染中途不会插进消息)
+  local id, sid = K.card.anchorId, K.card.sessionId
+  if not id then return end
+  if body.action == "touch" then K.noteOwnClick()
+  elseif body.action == "size" then
+    local h = tonumber(body.h)
+    if h and h > 0 then
+      h = math.min(math.floor(h + 0.5), K.GLASS_CARD_HMAX)
+      if K.card.hs[id] ~= h then K.card.hs[id] = h; scheduleRefresh() end
+    end
+  elseif body.action == "collapse" then
+    K.noteOwnClick()
+    state.deleteArmed[id] = nil
+    if state.expanded[id] == true then toggleAnchor(id) end
+  elseif body.action == "delete" then
+    K.noteOwnClick()
+    K.deleteClick(id, sid, state.noteCanvases[id])
+  end
+end
+
+function K.cardEnsure()
+  if K.card.view then return K.card.view end
+  if K.card.failed or not (hs.webview and hs.webview.new and hs.webview.usercontent) then return nil end
+  local ok, view = pcall(function()
+    local content = hs.webview.usercontent.new("bianqianCard")
+    content:setCallback(function(message)
+      local body = type(message) == "table" and message.body or nil
+      if type(body) == "table" then K.cardMessage(body) end
+    end)
+    local v = hs.webview.new({ x = 0, y = 0, w = 10, h = 10 }, { developerExtrasEnabled = false }, content)
+    if not v then error("webview-new-nil") end
+    if not pcall(function() v:windowStyle({ "borderless", "nonactivating" }) end) then v:windowStyle({ "borderless" }) end
+    v:allowTextEntry(false) -- 不收键盘 = 不成 key window, 不抢 iTerm 焦点
+    if v.transparent then v:transparent(true) end
+    v:shadow(false)
+    if v.deleteOnClose then v:deleteOnClose(false) end
+    if v.behavior then pcall(function() v:behavior({ "canJoinAllSpaces", "stationary" }) end) end
+    v:level(hs.canvas.windowLevels.overlay)
+    return v
+  end)
+  if not ok or not view then K.card.failed = true; return nil end
+  K.card.view = view
+  return view
+end
+
+function K.cardProxy() -- 单例(放 K 里, 不占主块 local 名额)
+  if K.cardProxyObj then return K.cardProxyObj end
+  local function view() return K.card.view end
+  K.cardProxyObj = {
+    isCardProxy = true,
+    frame = function() local f = K.card.frame or {}; return { x = f.x, y = f.y, w = f.w, h = f.h } end,
+    topLeft = function(self, p)
+      if K.card.frame then K.card.frame.x, K.card.frame.y = p.x, p.y end
+      pcall(function() view():topLeft(p) end)
+      return self
+    end,
+    hide = function(self) K.card.visible = false; pcall(function() view():hide() end); return self end,
+    show = function(self) K.card.visible = true; pcall(function() view():show() end); return self end,
+    delete = function(self) K.card.claimed = false; return self end,
+    imageFromCanvas = function() return { saveToFile = function() return false end } end,
+  }
+  return K.cardProxyObj
+end
+
+-- glass-ui 四期(用户 真机反馈): 点卡外任意处收卡。卡片展开期间挂一个被动 leftMouseDown 监听,
+-- 卡收起即拆(平时零监听)。点击一律放行不吞——照常落到终端(点击通透 > 收卡手感, 评审 12/10 批)。
+-- 豁免区交给原逻辑, 免得打架: 卡片窗本身(含 8px 阴影位)/任意高亮行/钉——点同一条高亮
+-- 若先被这里收掉, 紧接着高亮自己的 toggle 又会把它展开。输入窗开着时让给输入窗的点外逻辑。
+function K.pointIn(p, f)
+  return f and p.x >= f.x and p.x <= f.x + f.w and p.y >= f.y and p.y <= f.y + f.h
+end
+
+function K.cardOutsideClick(event)
+  if state.notePrompt then return false end
+  local p = event:location()
+  for _, card in pairs(state.noteCanvases) do
+    local ok, f = pcall(function() return card:frame() end)
+    if ok and K.pointIn(p, f) then return false end
+  end
+  for _, canvases in pairs(state.highlightCanvases) do
+    for _, c in ipairs(canvases) do
+      local ok, f = pcall(function() return c:frame() end)
+      if ok and K.pointIn(p, f) then return false end
+    end
+  end
+  local any = false
+  for id in pairs(state.expanded) do
+    state.expanded[id] = nil
+    state.deleteArmed[id] = nil
+    any = true
+  end
+  if any then scheduleRefresh() end
+  return false -- 放行: 点击照常落到她点的地方
+end
+
+-- 有卡在画就挂监听, 没有就拆; 每帧收尾/清屏时对一次账。
+function K.syncCardDismissTap()
+  local open = next(state.noteCanvases) ~= nil
+  if open and not K.cardDismissTap and hs.eventtap and hs.eventtap.new then
+    local ok, tap = pcall(function()
+      return hs.eventtap.new({ hs.eventtap.event.types.leftMouseDown }, function(ev)
+        local okCall, result = pcall(K.cardOutsideClick, ev)
+        return okCall and result or false
+      end):start()
+    end)
+    if ok then K.cardDismissTap = tap end
+  elseif not open and K.cardDismissTap then
+    pcall(function() K.cardDismissTap:stop() end)
+    K.cardDismissTap = nil
+  end
+end
+
+-- 收尾: 本帧没人认领 → 藏起来(不删, 下次展开直接复用)
+function K.cardSweep()
+  if K.card.view and not K.card.claimed and K.card.visible ~= false then
+    K.card.visible = false
+    K.card.anchorId = nil
+    pcall(function() K.card.view:hide() end)
+  end
+end
+
+-- 返回 proxy; 或 nil + 原因: "hidden"(被输入窗盖住) / "no-frame" / nil(webview 不可用 → 调用方退回 canvas)
+function K.makeGlassCard(anchor, sessionId, spans, windowFrame, geometry)
+  if K.card.failed or not (hs.webview and hs.webview.new) then return nil end
+  local m = K.GLASS_CARD_MARGIN
+  local h = K.card.hs[anchor.id] or K.GLASS_CARD_H0
+  local f = noteCardFrame(spans, windowFrame, geometry, { w = K.GLASS_CARD_W + 2 * m, h = h + 2 * m })
+  if not f then return nil, "no-frame" end
+  if hiddenByNotePrompt({ x = f.x + m, y = f.y + m, w = K.GLASS_CARD_W, h = h }) then return nil, "hidden" end
+  local view = K.cardEnsure()
+  if not view then return nil end
+  local armed = K.deleteArmedNow(anchor.id)
+  local quote = tostring(anchor.quote or ""):gsub("\n", " ")
+  local note = tostring(anchor.note or "")
+  local lang = currentLanguage()
+  local key = table.concat({ anchor.id, quote, note, lang }, "\0")
+  local frame = { x = f.x, y = f.y, w = f.w, h = f.h }
+  local ok = pcall(function()
+    view:frame(frame)
+    if K.card.key ~= key then
+      view:html(K.cardHtml({ quote = quote, note = note, armed = armed,
+        t = { collapse = T("card.minimize_hint"), del = T("card.delete_hint"),
+              confirm = T("card.delete_confirm"), again = T("card.delete_again") } }))
+      K.card.key, K.card.armed = key, armed
+    elseif K.card.armed ~= armed then
+      K.cardArm(armed)
+    end
+    if K.card.visible ~= true then view:show(); K.card.visible = true end
+  end)
+  if not ok then return nil end
+  K.card.anchorId, K.card.sessionId = anchor.id, sessionId
+  K.card.frame = frame
+  K.card.claimed = true
+  return K.cardProxy()
+end
+
+-- 两步删除(UX#13 契约, canvas 卡与玻璃卡共用): 第一次原地变"删除？", 3 秒内再点才删; 超时复原。
+function K.deleteClick(anchorId, sessionId, card)
+  if not K.deleteArmedNow(anchorId) then
+    local deadline = clockNow() + K.DELETE_CONFIRM_SECONDS
+    state.deleteArmed[anchorId] = deadline
+    K.paintDelete(card, true)
+    hs.timer.doAfter(K.DELETE_CONFIRM_SECONDS, function()
+      if state.deleteArmed[anchorId] ~= deadline then return end
+      state.deleteArmed[anchorId] = nil
+      K.paintDelete(state.noteCanvases[anchorId], false)
+    end)
+    return "armed"
+  end
+  state.deleteArmed[anchorId] = nil
+  K.runDelete(sessionId, anchorId)
+  return "deleting"
+end
+
 local function makeNoteCanvas(anchor, sessionId, windowFrame, geometry, tracking)
   local spans = selectionSpansForRender(anchor, windowFrame, geometry, tracking)
   if not spans or #spans == 0 then
@@ -1438,6 +1876,10 @@ local function makeNoteCanvas(anchor, sessionId, windowFrame, geometry, tracking
     local endCol, endRow = endpointCoord(shiftedCoord(anchor.coord, trackingDelta(tracking))["end"])
     spans = { { visible_row = endRow, x = geometry.left + endCol * geometry.cellW, w = 0 } }
   end
+  -- glass-ui ②: 先走玻璃卡(webview 单窗复用); webview 不可用才退回 canvas 纸卡
+  local glass, why = K.makeGlassCard(anchor, sessionId, spans, windowFrame, geometry)
+  if glass then return glass end
+  if why == "hidden" or why == "no-frame" then return nil end
   local card = noteCardFrame(spans, windowFrame, geometry)
   if not card then return nil end
   local width, height, x, y = card.w, card.h, card.x, card.y
@@ -1505,24 +1947,7 @@ local function makeNoteCanvas(anchor, sessionId, windowFrame, geometry, tracking
       if message ~= "mouseDown" then return end
       K.noteOwnClick()
       if id == "delete" then
-        if not K.deleteArmedNow(anchor.id) then
-          -- 第一次: 原地变"删除？"胶囊, 3 秒内再点才删; 超时复原
-          local deadline = clockNow() + K.DELETE_CONFIRM_SECONDS
-          state.deleteArmed[anchor.id] = deadline
-          K.paintDelete(canvas, true)
-          hs.timer.doAfter(K.DELETE_CONFIRM_SECONDS, function()
-            if state.deleteArmed[anchor.id] ~= deadline then return end
-            state.deleteArmed[anchor.id] = nil
-            local current = state.noteCanvases[anchor.id]
-            K.paintDelete(current, false)
-          end)
-          return
-        end
-        state.deleteArmed[anchor.id] = nil
-        runBridge({ "delete", sessionId, anchor.id }, function(result)
-          if result.ok then state.expanded[anchor.id] = nil; scheduleRefresh()
-          else reportError(result) end
-        end)
+        K.deleteClick(anchor.id, sessionId, canvas)
       elseif id == "minimize" or id == "toggle" then
         state.deleteArmed[anchor.id] = nil
         toggleAnchor(anchor.id)
@@ -1565,6 +1990,8 @@ local function renderAnchors(frame, stateData, anchors)
     for _, old in pairs(previous) do
       for _, canvas in ipairs(old.canvases) do destroyCanvas(canvas) end
     end
+    K.cardSweep()
+    K.syncCardDismissTap()
     if benchRecord then benchRecord(stateData, started, reused, created) end
   end
   if #anchors == 0 then state.renderGeometry = nil; finish(); return true end
@@ -1592,8 +2019,9 @@ local function renderAnchors(frame, stateData, anchors)
     local items = mayRender and planHighlights(anchor, frame, geometry, marker, tracking) or nil
     local highlights = nil
     if items then
+      K.pinCheckHot(anchor.id, items)
       local old = previous[anchor.id]
-      if old and reuseShifted(old, items) then
+      if old and reuseShifted(old, items, anchor.id) then
         highlights = old.canvases
         previous[anchor.id] = nil
         reused = reused + #items
@@ -1762,9 +2190,10 @@ local function predictedRows()
   return rows
 end
 
-local function placeCanvas(canvas, base, dy, area)
+local function placeCanvas(canvas, base, dy, area, keepHidden)
   local y = base.y + dy
   canvas:topLeft({ x = base.x, y = y })
+  if keepHidden then return false end -- 二期: 没悬停的钉只挪不现
   if area and (y < area.top - 0.5 or y + base.h > area.bottom + 0.5) then
     canvas:hide()
     return true
@@ -1785,7 +2214,8 @@ applyPrediction = function()
       local items = state.highlightItems[id]
       for i, canvas in ipairs(canvases) do
         if items and items[i] then
-          anyHidden = placeCanvas(canvas, items[i].rect, dy, area) or anyHidden
+          anyHidden = placeCanvas(canvas, items[i].rect, dy, area,
+            items[i].pin and not K.pinShown(id)) or anyHidden
         end
       end
     end
@@ -2087,8 +2517,15 @@ end
 -- UX#2"保住原生 prompt"的前提: 载体换成 hs.webview 小输入窗, UX#2 的
 -- 聚焦语义(whenDialogHostFocused)原样保留。铁律: 无论如何都会弹——
 -- 坐标拿不到→屏幕居中; webview 建不起来→退回原 textPrompt。
-local PROMPT_SIZE = { w = 380, h = 78 }
-local PROMPT_GAP = 6
+-- glass-ui(12/09, 交接稿 §1/§3/§4): 胶囊可见体 320×50, 选区下 12px 水平居中,
+-- 离屏幕边 ≥12px; webview 窗四周各留 24px 给 CSS 阴影(透明, 点上去算"点外")。
+local PROMPT_SIZE = { w = 320, h = 50 }
+local PROMPT_GAP = 12
+K.PROMPT_EDGE = 12
+K.PROMPT_MARGIN = 24
+K.PROMPT_HINT_EXTRA = 16
+K.HEALTH_FIRST = 0.4 -- 页面脚本健康检查
+K.HEALTH_GRACE = 0.6 -- 三期: 首检不过再宽限一次(期间画占位胶囊, 不让人盯空屏)
 local DRAG_RECT_PAD = 10 -- 手势两点在行中间, 上下各扩半行免压字
 local PROMPT_KEYS_PATH = ROOT .. "/note_prompt_keys.js"
 
@@ -2100,22 +2537,33 @@ end
 
 -- 纯函数: 选区矩形 + 屏幕可用区(已扣 Dock/菜单栏) → 输入窗 frame。
 -- placement: below / above / clamped(上下都放不下) / center(无选区坐标)。
-local function promptFrameFor(selRect, screenFrame, size, gap)
+-- 返回的是胶囊**可见体**的 frame(点外判定/遮挡锚都按它); 窗口另外外扩 margin。
+local function promptFrameFor(selRect, screenFrame, size, gap, edge, centerOn)
   size = size or PROMPT_SIZE
   gap = gap or PROMPT_GAP
+  edge = edge or K.PROMPT_EDGE
   if not validRect(screenFrame) or tonumber(screenFrame.w) <= 0
       or tonumber(screenFrame.h) <= 0 then
     return nil
   end
-  local sx, sy = screenFrame.x, screenFrame.y
-  local sw, sh = screenFrame.w, screenFrame.h
+  -- 留边: 屏够大才留足 edge, 不够就按能留的留(小屏贴边也照弹)
+  local ex = math.max(0, math.min(edge, (screenFrame.w - size.w) / 2))
+  local ey = math.max(0, math.min(edge, (screenFrame.h - size.h) / 2))
+  local sx, sy = screenFrame.x + ex, screenFrame.y + ey
+  local sw, sh = screenFrame.w - 2 * ex, screenFrame.h - 2 * ey
   local w, h = math.min(size.w, sw), math.min(size.h, sh)
   local function clampX(x) return math.max(sx, math.min(x, sx + sw - w)) end
   if not validRect(selRect) then
+    -- glass-ui 三期: 量不到选区 → 以 iTerm 窗口居中(夹在屏内); 窗口帧也没有才屏幕居中
+    if validRect(centerOn) and tonumber(centerOn.w) > 0 and tonumber(centerOn.h) > 0 then
+      local cy = centerOn.y + centerOn.h / 2 - h / 2
+      return { x = clampX(centerOn.x + centerOn.w / 2 - w / 2),
+               y = math.max(sy, math.min(cy, sy + sh - h)), w = w, h = h, placement = "center" }
+    end
     return { x = sx + (sw - w) / 2, y = sy + (sh - h) / 2, w = w, h = h,
              placement = "center" }
   end
-  local x = clampX(selRect.x)
+  local x = clampX(selRect.x + selRect.w / 2 - w / 2)
   local below = selRect.y + selRect.h + gap
   if below + h <= sy + sh then
     return { x = x, y = below, w = w, h = h, placement = "below" }
@@ -2225,28 +2673,58 @@ local function readPromptKeysJs()
   return text
 end
 
-local function promptHtml(quote, keysJs)
+local function promptHtml(quote, keysJs, hint)
   -- UX#10: quote 可为 nil(probe 还在路上) → 先显示 "…", 回来再 setQuote
-  local payload = hs.json.encode({ quote = quote or "…", placeholder = T("prompt.placeholder") }) or "{}"
+  local payload = hs.json.encode({ quote = quote or "…", placeholder = T("prompt.placeholder"), hint = hint }) or "{}"
   payload = payload:gsub("<", "\\u003c")
+  -- glass-ui: 交接稿 §3 输入胶囊。引文不再上屏(设计稿无引文行), 留在 title 悬停可看;
+  -- 报错走胶囊下方阴影位里的一行红字 + 淡红描边(有字时 placeholder 看不见, 故不用 placeholder)。
+  -- 回车小钮是键帽提示, 不可点(pointer-events:none), 提交/取消语义与旧窗完全等价。
   return [[<!doctype html><html><head><meta charset="utf-8"><style>
-:root{--bg:#FCF3DF;--fg:#3a2a1a;--muted:#8a6a4a;--accent:#B85C1E;--field:#fffaf0}
-@media (prefers-color-scheme: dark){:root{--bg:#2a211b;--fg:#f2e6d8;--muted:#b49a80;--field:#1f1914}}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
-font:13px -apple-system,"PingFang SC",sans-serif;overflow:hidden}
-.box{box-sizing:border-box;height:100%;padding:8px 10px;border-left:3px solid var(--accent);
-display:flex;flex-direction:column;gap:6px}
-.quote{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.quote.err{color:#B94A48}
-input{box-sizing:border-box;width:100%;padding:6px 8px;border:1px solid var(--accent);
-border-radius:4px;background:var(--field);color:var(--fg);font:inherit;outline:none}
-</style></head><body><div class="box"><div class="quote" id="q"></div>
-<input id="n" autofocus></div><script>
+:root{--glass-bg:rgba(255,255,255,0.78);--glass-border:rgba(255,255,255,0.65);
+--hi-top:rgba(255,255,255,0.95);--hi-bot:rgba(255,255,255,0.3);
+--shadow:0 12px 32px rgba(30,30,60,.18),0 2px 6px rgba(30,30,60,.08);
+--sheen:linear-gradient(160deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,0) 42%);
+--text:#1d1d1f;--ph:rgba(29,29,31,0.45);--key-bg:rgba(255,255,255,.55);
+--key-border:rgba(255,255,255,.85);--key-icon:#48484f;--err:#d1293d}
+@media (prefers-color-scheme: dark){:root{--glass-bg:rgba(40,40,52,0.72);
+--glass-border:rgba(255,255,255,0.16);--hi-top:rgba(255,255,255,]] .. K.GLASS_DARK.hiTop .. [[);--hi-bot:rgba(255,255,255,0.06);
+--shadow:0 14px 36px rgba(0,0,0,.45);
+--sheen:linear-gradient(160deg,rgba(255,255,255,]] .. K.GLASS_DARK.sheen .. [[) 0%,rgba(255,255,255,0) 40%);
+--text:#f5f5f7;--ph:rgba(245,245,247,0.5);--key-bg:rgba(255,255,255,.12);
+--key-border:rgba(255,255,255,.2);--key-icon:#e6e6ea;--err:#ff6b7a}}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;color:var(--text);
+font-family:-apple-system,"PingFang SC",Inter,sans-serif}
+.glass{position:relative;background:var(--glass-bg);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+border:1px solid var(--glass-border);
+box-shadow:var(--shadow),inset 0 1px 0 var(--hi-top),inset 0 -1px 0 var(--hi-bot)}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--sheen);pointer-events:none}
+.pop{animation:pop .28s cubic-bezier(.2,.9,.3,1.25) both}
+@keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.92)}to{opacity:1;transform:none}}
+.draft{position:absolute;left:24px;top:24px;width:320px;height:50px;box-sizing:border-box;border-radius:25px;
+display:flex;align-items:center;gap:8px;padding:0 8px 0 18px;transition:opacity .15s,border-color .15s}
+.draft input{position:relative;flex:1;min-width:0;border:0;outline:none;background:transparent;
+font:inherit;font-size:15px;color:var(--text)}
+.draft input::placeholder{color:var(--ph)}
+.draft.waiting{opacity:.6}
+.draft.err{border-color:var(--err);box-shadow:var(--shadow),0 0 0 1px var(--err),inset 0 1px 0 var(--hi-top)}
+.key{position:relative;width:30px;height:30px;flex:none;box-sizing:border-box;border-radius:15px;
+background:var(--key-bg);border:1px solid var(--key-border);color:var(--key-icon);
+display:flex;align-items:center;justify-content:center;pointer-events:none}
+.msg{position:absolute;left:36px;top:78px;width:296px;font-size:11px;line-height:14px;color:var(--err);
+display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.msg.hint{color:var(--ph)}
+</style></head><body><div class="glass pop draft" id="d"><input id="n" autofocus>
+<div class="key"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+stroke-linecap="round" stroke-linejoin="round"><path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/></svg></div>
+</div><div class="msg" id="q"></div><script>
 ]] .. keysJs .. [[
 
 var data = ]] .. payload .. [[;
-document.getElementById("q").textContent = "“" + data.quote + "”";
+document.getElementById("n").title = "“" + data.quote + "”";
 document.getElementById("n").placeholder = data.placeholder || "";
+if (data.hint){ var hq = document.getElementById("q"); hq.className = "msg hint"; hq.textContent = data.hint; }
 var input = document.getElementById("n"), lastEnd = null;
 function post(m){ try{ webkit.messageHandlers.bianqianPrompt.postMessage(m); }catch(e){} }
 // UX#10 对账(只数数, 不发字): keydown / 组字起止 / 当前字数
@@ -2262,9 +2740,9 @@ input.addEventListener("keydown", function(e){
   if (act === "submit"){ e.preventDefault(); postStats(); post({action:"submit", note: input.value}); }
   else if (act === "cancel"){ e.preventDefault(); postStats(); post({action:"cancel"}); }
 });
-function setQuote(q){ var el = document.getElementById("q"); el.className = "quote"; el.textContent = "“" + q + "”"; }
-function setError(msg){ var el = document.getElementById("q"); el.className = "quote err"; el.textContent = msg; input.readOnly = false; }
-function setWaiting(on){ input.readOnly = !!on; input.style.opacity = on ? "0.6" : ""; }
+function setQuote(q){ input.title = "“" + q + "”"; }
+function setError(msg){ var e = document.getElementById("q"); e.className = "msg"; e.textContent = msg; document.getElementById("d").className = "glass draft err"; input.readOnly = false; }
+function setWaiting(on){ input.readOnly = !!on; document.getElementById("d").classList.toggle("waiting", !!on); }
 // UX#10: 聚焦后报 ready, Lua 才把缓冲的键击按序重放进来
 // 加固 a: 真聚焦(窗口有焦点且光标在输入框)并隔一帧再确认才报 ready;
 // 不满足就请 Lua 重新 focus 窗口, 30ms 后再试, 最多 10 次后带 unfocused 照报。
@@ -2284,11 +2762,67 @@ setTimeout(function(){ tryReady(0); }, 0);
 </script></body></html>]]
 end
 
+-- 三期尸检材料: 退了原生框就记载体 + 原因(只留枚举头, 不带错误正文)
+function K.noteFallback(timing)
+  local last = state.ux6Last or {}
+  if last.carrier ~= "textPrompt" then return end
+  timing.carrier = "textPrompt"
+  timing.fallback_reason = tostring(last.reason or "unknown"):match("^[%w%-]+") or "unknown"
+end
+
+-- 三期: 健康宽限期的占位胶囊(canvas, floating 层——低于输入法候选窗); 页面活了/窗关了即撤。
+function K.showPromptPlaceholder(f)
+  K.dropPromptPlaceholder()
+  if not (hs.canvas and hs.canvas.new and f) then return end
+  local dark = K.systemStyle() == "dark"
+  pcall(function()
+    local levels = hs.canvas.windowLevels or {}
+    K.promptPlaceholder = hs.canvas.new({ x = f.x, y = f.y, w = f.w, h = f.h })
+      :level(levels.floating or 3)
+      :appendElements({
+        type = "rectangle", id = "ph-body", action = "strokeAndFill",
+        roundedRectRadii = { xRadius = f.h / 2, yRadius = f.h / 2 },
+        fillColor = dark and { red = 40 / 255, green = 40 / 255, blue = 52 / 255, alpha = 0.72 } or { white = 1, alpha = 0.78 },
+        strokeColor = { white = 1, alpha = dark and 0.16 or 0.65 }, strokeWidth = 1,
+      }, {
+        type = "text", id = "ph-dots", frame = { x = 18, y = f.h / 2 - 11, w = 60, h = 22 },
+        text = "…", textSize = 15, textColor = dark and { white = 0.96, alpha = 0.5 } or { white = 0.11, alpha = 0.45 },
+      })
+      :clickActivating(false)
+      :show()
+  end)
+end
+
+function K.dropPromptPlaceholder()
+  local c = K.promptPlaceholder
+  K.promptPlaceholder = nil
+  if c then pcall(function() c:delete() end) end
+end
+
 -- 原生兜底输入框: 显示本地化按钮, 返回值映射回协议常量(BUTTON_SAVE/CANCEL)。
+-- 三期: 系统对话框的锤子图标是 HS 应用图标, textPrompt 无参数可换——只能把话说清楚。
+-- B 线摘录(12/10 修): 原生框是阻塞的, 开了就改不了字——摘录必须开框那一刻现取。
+-- 旧码用开窗时快照的 quote(probe 多半还在路上 = nil → 只剩"…"), 且按字节截 120 会切碎中文。
+K.NATIVE_QUOTE_WAIT = 1.0 -- 开原生框前最多等 probe 这么久(期间键击照常缓冲)
+K.NATIVE_QUOTE_POLL = 0.05
+K.stopEpoch = 0 -- M.stop() 递增: 挂起中的原生框等待据此作废
+K.NATIVE_EXCERPT = 120 -- 按字符截, 不按字节
+
+function K.nativeExcerpt(quote)
+  local q = tostring(quote or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  if q == "" then return "…" end
+  local n, cut = 0, nil
+  for pos in q:gmatch("()[\0-\127\194-\244][\128-\191]*") do
+    n = n + 1
+    if n == K.NATIVE_EXCERPT + 1 then cut = pos; break end
+  end
+  return cut and (q:sub(1, cut - 1) .. "…") or q
+end
+
 local function nativeNotePrompt(quote, prefill)
   local save = T("prompt.save")
   local button, note = hs.dialog.textPrompt(
-    T("app.name"), T("prompt.fallback_message", string.sub(quote or "…", 1, 120)),
+    T("app.name"), T("prompt.native_hint") .. "\n\n" .. T("prompt.fallback_message", K.nativeExcerpt(quote)),
     prefill or "", save, T("prompt.cancel")
   )
   return button == save and BUTTON_SAVE or BUTTON_CANCEL, note
@@ -2306,6 +2840,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
   local function finish(button, note, reason)
     if finished then return end
     finished = true
+    K.dropPromptPlaceholder()
     if kickTimer then kickTimer:stop(); kickTimer = nil end
     state.notePrompt = nil
     if view then
@@ -2318,10 +2853,25 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
   end
   local function fallback(reason)
     state.ux6Last = { carrier = "textPrompt", reason = reason }
-    -- UX#10: 原生框是阻塞的、没有 ready 信号: 先收掉键击缓冲, 能预填的预填
-    local prefill = gate and gate.beforeNative and gate.beforeNative() or nil
-    local button, note = nativeNotePrompt(quote, prefill)
-    finish(button, note)
+    local waited, epoch = 0, K.stopEpoch
+    local function openNative()
+      if finished then return end
+      if K.stopEpoch ~= epoch then return finish(BUTTON_CANCEL, "") end -- 等待中被 stop()
+      -- probe 还在路上: 短等它回来再开(阻塞框开了就改不了摘录), 封顶 K.NATIVE_QUOTE_WAIT
+      if gate and gate.status and gate.status() == "pending" and waited < K.NATIVE_QUOTE_WAIT then
+        waited = waited + K.NATIVE_QUOTE_POLL
+        hs.timer.doAfter(K.NATIVE_QUOTE_POLL, openNative)
+        return
+      end
+      -- 等的时候选区没了且她没打字: 跟旧版一样只报错, 不开空框
+      if gate and gate.nativeAbort and gate.nativeAbort() then return finish(BUTTON_CANCEL, "") end
+      -- UX#10: 原生框是阻塞的、没有 ready 信号: 先收掉键击缓冲, 能预填的预填
+      local prefill = gate and gate.beforeNative and gate.beforeNative() or nil
+      local live = gate and gate.quote and gate.quote() or nil
+      local button, note = nativeNotePrompt(live or quote, prefill)
+      finish(button, note)
+    end
+    openNative()
     return "textPrompt"
   end
 
@@ -2331,7 +2881,8 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
     return fallback("no-webview")
   end
   -- 10d: 屏幕帧用触发瞬间(probe 发出前)缓存的, 开窗不再对 iTerm 做 AX
-  local frame = promptFrameFor(anchorRect, (gate and gate.screenFrame) or screenFrameFor(origin))
+  local frame = promptFrameFor(anchorRect, (gate and gate.screenFrame) or screenFrameFor(origin),
+    nil, nil, nil, gate and gate.windowFrame)
   if not frame then return fallback("no-screen") end
   local ok, err = pcall(function()
     content = hs.webview.usercontent.new("bianqianPrompt")
@@ -2352,6 +2903,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       elseif body.action == "cancel" then finish(BUTTON_CANCEL, "")
       elseif body.action == "ready" then
         readySeen = true
+        K.dropPromptPlaceholder()
         if kickTimer then kickTimer:stop(); kickTimer = nil end
         -- 10d: key_window 采样拔掉——hs.window.focusedWindow() 是对 HS 自己的 AX,
         -- 恒为 -1 且可能挂主线程。焦点以 JS 的 hasFocus(focused) 为准。
@@ -2369,19 +2921,24 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
         state.notePrompt.hasText = body.hasText == true
       end
     end)
+    local m = K.PROMPT_MARGIN
+    -- 居中兜底带两行提示: 底部阴影位加高 16(提示/报错最多两行)
+    local mb = frame.placement == "center" and m + K.PROMPT_HINT_EXTRA or m
     view = hs.webview.new(
-      { x = frame.x, y = frame.y, w = frame.w, h = frame.h },
+      { x = frame.x - m, y = frame.y - m, w = frame.w + 2 * m, h = frame.h + m + mb },
       { developerExtrasEnabled = false }, content
     )
     if not view then error("webview-new-nil") end
     view:windowStyle({ "borderless" })
     view:allowTextEntry(true)
-    view:shadow(true)
+    -- glass-ui: 窗体透明, 阴影交给 CSS(系统阴影会描出整块矩形窗)
+    if view.transparent then view:transparent(true) end
+    view:shadow(false)
     view:deleteOnClose(true)
     view:windowCallback(function(action)
       if action == "closing" then finish(BUTTON_CANCEL, "") end
     end)
-    view:html(promptHtml(quote, keysJs))
+    view:html(promptHtml(quote, keysJs, frame.placement == "center" and T("prompt.unlocated_hint") or nil))
     view:show()
     -- 层级钉 floating: 浮在 iTerm 之上, 但必须低于输入法候选窗。
     -- bringToFront(true) = "above everything"(屏保级), 会把中文候选窗压在
@@ -2444,22 +3001,33 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
     kickTimer = hs.timer.doAfter(0.05, kick)
   end
   kickTimer = hs.timer.doAfter(0.05, kick)
-  -- 健康检查: 页面脚本没跑起来(按键判定缺失)= 无 Enter/Esc 的死窗, 关掉换原生。
-  hs.timer.doAfter(0.4, function()
+  -- 健康检查: 页面脚本没跑起来(按键判定缺失)= 无 Enter/Esc 的死窗。
+  -- 三期: 首检(0.4s)不过先宽限一次 0.6s——期间画占位胶囊(不让人盯着透明空窗), 键击照常缓冲;
+  -- 页面一活(二检过 / ready 到)占位即撤; 二检仍不过才换原生框(带 HS 图标, 换不掉)。
+  local function check(stage)
     if finished or not view then return end
     pcall(function()
       view:evaluateJavaScript("typeof noteKeyAction", function(result)
-        if finished or result == "function" then return end
+        if finished then return end
+        if result == "function" then K.dropPromptPlaceholder(); return end
+        if stage == 1 then
+          if gate and gate.onGrace then gate.onGrace() end
+          K.showPromptPlaceholder(frame)
+          hs.timer.doAfter(K.HEALTH_GRACE, function() check(2) end)
+          return
+        end
+        K.dropPromptPlaceholder()
         if view then local v = view; view = nil; pcall(function() v:delete() end) end
         finished = false
         state.notePrompt = nil
         local prefill = gate and gate.beforeNative and gate.beforeNative() or nil
-        local button, note = nativeNotePrompt(quote, prefill)
         state.ux6Last = { carrier = "textPrompt", reason = "js-health-failed" }
+        local button, note = nativeNotePrompt(quote, prefill)
         finish(button, note)
       end)
     end)
-  end)
+  end
+  hs.timer.doAfter(K.HEALTH_FIRST, function() check(1) end)
   return "webview"
 end
 
@@ -2486,7 +3054,7 @@ local function promptTimingWrite(t)
                        "stall_ms", "show_cost_ms", "refresh_max_ms", "tap_alive", "deferred_open",
                        "daemon_restarts",
                        "js_keydown", "js_cstart", "js_cend", "final_len",
-                       "store_deferred", "hold_fuse_fired", "flow_errors" }) do
+                       "store_deferred", "hold_fuse_fired", "flow_errors", "health_grace" }) do
     local v = tonumber(t[k])
     if v then table.insert(extras, string.format(',"%s":%d', k, math.floor(v))) end
   end
@@ -2498,7 +3066,9 @@ local function promptTimingWrite(t)
     (tostring(t.carrier or "none"):gsub("[^%w_-]", "")),
     (tostring(t.stall_phase or "none"):gsub("[^%w_-]", "")),
     (tostring(t.probe_via or "none"):gsub("[^%w_-]", "")),
-    (tostring(t.clip or "none"):gsub("[^%w_-]", "")), table.concat(extras))
+    (tostring(t.clip or "none"):gsub("[^%w_-]", "")), table.concat(extras)
+      .. (t.placement and string.format(',"placement":"%s"', (tostring(t.placement):gsub("[^%w_-]", ""))) or "")
+      .. (t.fallback_reason and string.format(',"fallback_reason":"%s"', (tostring(t.fallback_reason):gsub("[^%w_-]", ""))) or ""))
   pcall(function()
     local f = io.open(K.PROMPT_TIMING_PATH, "a")
     if not f then return end
@@ -2829,6 +3399,12 @@ local function addHotkey()
 
   -- 10d: probe 发出前(iTerm 还空)把屏幕帧取好缓存, 开窗不再对 iTerm 做 AX
   local screenCache = screenFrameFor(origin)
+  -- 三期: 同一拍把 iTerm 窗口帧也缓存(量不到选区时胶囊以它居中), 开窗时仍零 AX
+  local windowCache = nil
+  pcall(function()
+    local f = origin and origin:frame()
+    if f then windowCache = { x = f.x, y = f.y, w = f.w, h = f.h } end
+  end)
   local deferOpen = false
   do
     local config = readJson(APPEARANCE_PATH)
@@ -2961,6 +3537,13 @@ local function addHotkey()
     local gate = {
       screenFrame = screenCache,
       status = function() return probe.status end,
+      quote = function() return probe.status == "ok" and probe.result and probe.result.quote or nil end,
+      nativeAbort = function()
+        if probe.status ~= "failed" or (state.keyBuffer and state.keyBuffer.keys > 0) then return false end
+        timing.outcome = "probe-failed"
+        reportError(probe.result)
+        return true
+      end,
       onReady = function(info)
         timing.ready = timing.ready or clockNow()
         if type(info) == "table" then
@@ -2989,6 +3572,8 @@ local function addHotkey()
         timing.js_cend = tonumber(st.cend)
         timing.final_len = tonumber(st.len)
       end,
+      onGrace = function() timing.health_grace = 1 end,
+      windowFrame = windowCache,
       beforeNative = function()
         local dead = stopKeyBuffer()
         if not dead or dead.keys == 0 then return nil end
@@ -3004,6 +3589,7 @@ local function addHotkey()
     local showStarted = clockNow()
     local carrier = showNotePrompt(quote, anchorRect, origin, guard("done", function(button, note, reason)
       if flow.done then return end
+      K.noteFallback(timing) -- 健康检查退原生发生在开窗之后(异步), 收尾时再认一次
       noteBufferStats(stopKeyBuffer())
       noteBufferStats()
       flushStore() -- 窗已关: 推迟的副作用此刻补上(落账前 pending 必须先带上 spans)
@@ -3046,6 +3632,8 @@ local function addHotkey()
     timing.shown = timing.shown or clockNow()
     timing.show_cost_ms = (clockNow() - showStarted) * 1000
     timing.carrier = carrier
+    timing.placement = (state.ux6Last or {}).placement -- 三期尸检: 摆放方式
+    K.noteFallback(timing)
     hb.phase = "shown"
   end))
   end
@@ -3703,11 +4291,54 @@ local function setUx5Enabled(on)
   return true
 end
 
+-- 五期·一签一icon(12/10): 便签图标建成才藏锤子, 菜单栏永远留一个入口。
+-- hs.menuIcon 写 HS 自己的偏好(持久): 开关 off 时一概不碰, 尊重用户在 HS 里的选择;
+-- 便签图标没起来/stop() 时, 只要是我们藏的就还原。
+function K.applyHsIcon()
+  if not hs.menuIcon or not Panel then return nil end
+  if not Panel.hideHsIcon(readJson(APPEARANCE_PATH)) then return nil end
+  local hide = state.menubar ~= nil
+  hs.menuIcon(not hide)
+  state.hidHsIcon = hide
+  return hide
+end
+
+function K.restoreHsIcon()
+  if state.hidHsIcon and hs.menuIcon then hs.menuIcon(true) end
+  state.hidHsIcon = false
+end
+
+function K.setHideHsIcon(hide)
+  if not Panel then return false, "no-panel" end
+  local ok, info = Panel.updateConfig(APPEARANCE_PATH,
+    function(config) return Panel.withHideHsIcon(config, hide) end, configDeps())
+  if not ok then notify(T("config.write_failed_hs_icon", tostring(info))); return false, info end
+  if info then notify(T("config.backed_up", info:match("[^/]+$") or info)) end
+  if hide == true then K.applyHsIcon()
+  else
+    if hs.menuIcon then hs.menuIcon(true) end
+    state.hidHsIcon = false
+  end
+  return true
+end
+
 local function setMarker(hex, alpha)
   if not Panel then return false, "no-panel" end
   if not Panel.withMarker({}, hex, alpha) then return false, "invalid-value" end
   local ok, info = Panel.updateConfig(APPEARANCE_PATH,
     function(config) return Panel.withMarker(config, hex, alpha) end, configDeps())
+  if not ok then notify(T("config.write_failed_marker", tostring(info))); return false, info end
+  if info then notify(T("config.backed_up", info:match("[^/]+$") or info)) end
+  scheduleRefresh()
+  return true
+end
+
+-- accent-palette: 点预设色块 → 记 preset, fill 透明度回到预设(深浅跟系统)。
+function K.setPreset(id)
+  if not Panel then return false, "no-panel" end
+  if not Panel.withPreset({}, id) then return false, "invalid-value" end
+  local ok, info = Panel.updateConfig(APPEARANCE_PATH,
+    function(config) return Panel.withPreset(config, id) end, configDeps())
   if not ok then notify(T("config.write_failed_marker", tostring(info))); return false, info end
   if info then notify(T("config.backed_up", info:match("[^/]+$") or info)) end
   scheduleRefresh()
@@ -3748,20 +4379,71 @@ end
 
 local function settingsBoot()
   local config = Panel.readConfig(APPEARANCE_PATH, configDeps())
-  local marker = markerAppearanceFromConfig(config)
+  local style = K.systemStyle()
+  local marker = markerAppearanceFromConfig(config, style)
   local language = currentLanguage()
+  local presets = {}
+  for _, p in ipairs(Panel.MARKER_PRESETS) do
+    table.insert(presets, { id = p.id, name = p.name, hex = p.hex,
+      alpha = style == "dark" and p.alpha.dark or p.alpha.light })
+  end
   return {
     template = Panel.readTemplate(TEMPLATE_PATH),
     ux5 = isUx5Enabled(),
+    hideHsIcon = Panel.hideHsIcon(config),
+    version = Panel.VERSION,
     color = marker.color.hex,
     mode = marker.mode,
     alphaRange = Panel.alphaRange(marker.mode),
     alpha = Panel.clampAlpha(marker.color.alpha, marker.mode),
-    presets = Panel.MARKER_PRESETS,
+    presets = presets,
     language = language,
     languages = { { id = "en", label = "English" }, { id = "zh", label = "中文" } }, -- i18n-ok: endonyms
     strings = Strings.page(language),
   }
+end
+
+-- 检查更新(v1.1.0 第六件): 只在设置窗里点了才查; 结果只回写页面, 不落盘不进日志不缓存。
+-- 超时与晚到回包: 每次检查一枚 token, 超时/关窗即作废, 晚到的回包对不上 token 就丢。
+function K.deliverUpdate(verdict)
+  K.updateToken = nil
+  if K.updateTimer then K.updateTimer:stop(); K.updateTimer = nil end
+  K.updateUrl = verdict.kind == "newer" and verdict.url or nil
+  local view = state.settings and state.settings.view
+  if not view or not (hs.json and hs.json.encode) then return end
+  local ok, encoded = pcall(hs.json.encode, { v = { kind = verdict.kind, tag = verdict.tag } })
+  if ok and encoded then
+    pcall(function() view:evaluateJavaScript("updateResult((" .. encoded .. ").v)") end)
+  end
+end
+
+function K.checkUpdate()
+  if not Panel or K.updateToken then return false end
+  if not (hs.http and hs.http.asyncGet) then K.deliverUpdate({ kind = "network" }); return false end
+  local token = {}
+  K.updateToken = token
+  K.updateTimer = hs.timer.doAfter(Panel.UPDATE_TIMEOUT, function()
+    if K.updateToken == token then K.deliverUpdate({ kind = "network" }) end
+  end)
+  local headers = { ["Accept"] = "application/vnd.github+json", ["User-Agent"] = "Bianqian-update-check" }
+  local ok = pcall(hs.http.asyncGet, Panel.RELEASES_API, headers, function(status, body)
+    if K.updateToken ~= token then return end -- 超时/关窗后晚到: 作废
+    K.deliverUpdate(Panel.updateVerdict(status, body, hs.json.decode))
+  end)
+  if not ok and K.updateToken == token then K.deliverUpdate({ kind = "network" }) end
+  return true
+end
+
+function K.cancelUpdate()
+  K.updateToken, K.updateUrl = nil, nil
+  if K.updateTimer then K.updateTimer:stop(); K.updateTimer = nil end
+end
+
+function K.openRelease()
+  local url = Panel and Panel.safeReleaseUrl(K.updateUrl) -- 只认本方查到的地址, 不收页面传来的
+  if not url then return false end
+  if hs.urlevent and hs.urlevent.openURL then hs.urlevent.openURL(url) else hs.open(url) end
+  return true
 end
 
 local function settingsMessage(body)
@@ -3771,7 +4453,11 @@ local function settingsMessage(body)
       state.settings.rerender(settingsBoot(), T("settings.title"))
     end
   elseif body.action == "ux5" then setUx5Enabled(body.on == true)
+  elseif body.action == "hsIcon" then K.setHideHsIcon(body.hide == true)
+  elseif body.action == "checkUpdate" then K.checkUpdate()
+  elseif body.action == "openRelease" then K.openRelease()
   elseif body.action == "marker" then setMarker(body.hex, body.alpha)
+  elseif body.action == "preset" then K.setPreset(body.id)
   elseif body.action == "template" then queueTemplate(body.text)
   end
 end
@@ -3804,6 +4490,7 @@ local function openSettings()
     onMessage = settingsMessage,
     onClose = function()
       state.settings = nil
+      K.cancelUpdate() -- 关窗即丢结果: 晚到回包作废
       flushTemplate()
     end,
   })
@@ -3847,7 +4534,7 @@ local function expandFromMenu(anchorId)
     end
     if window then window:focus() end
   end
-  state.expanded[anchorId] = true
+  K.expandOnly(anchorId)
   scheduleRefresh()
   return true
 end
@@ -3874,9 +4561,11 @@ local function clearFromMenu()
   return "cleared"
 end
 
-local function openReadme()
-  if hs.open then hs.open(README_PATH)
-  else hs.execute("open " .. string.format("%q", README_PATH)) end
+-- 完整说明 = 公开库主页(README 有折叠的边界细则承接); 本机 README 不再从菜单打开
+local function openGuide()
+  local url = Panel and Panel.GUIDE_URL
+  if not url then return end
+  if hs.urlevent and hs.urlevent.openURL then hs.urlevent.openURL(url) else hs.open(url) end
 end
 
 -- UX#7 第二病因: 一键导出脱敏诊断(行号/hash/状态, 无正文), 存桌面并在 Finder 里点出来
@@ -3904,7 +4593,8 @@ local menuHandlers = {
   toggleUx5 = function() return setUx5Enabled(not isUx5Enabled()) end,
   settings = openSettings,
   reload = function() hs.reload() end,
-  readme = openReadme,
+  console = function() if hs.openConsole then hs.openConsole(true) end end,
+  guide = openGuide,
   exportDiag = exportDiagnostics,
 }
 
@@ -3944,11 +4634,13 @@ function M.start()
     local ok, bar = pcall(Panel.createMenubar, menuHandlers)
     state.menubar = ok and bar or nil
   end
+  pcall(K.applyHsIcon)
   return true
 end
 
 function M.stop()
   state.running = false
+  K.stopEpoch = K.stopEpoch + 1
   stopSelectionTap()
   stopScrollTap()
   stopDaemon()
@@ -3968,6 +4660,7 @@ function M.stop()
   closeSettings()
   flushTemplate()
   if state.menubar then pcall(function() state.menubar:delete() end); state.menubar = nil end
+  pcall(K.restoreHsIcon)
   state.lastDragRect = nil
   if state.watcher then state.watcher:stop(); state.watcher = nil end
   if state.windowFilter then state.windowFilter:unsubscribeAll(); state.windowFilter = nil end
@@ -4091,8 +4784,8 @@ function M._testToggleHighlight(anchorId)
   return state.expanded[anchorId] == true
 end
 
-function M._testMarkerAppearance(config)
-  return markerAppearanceFromConfig(config)
+function M._testMarkerAppearance(config, style)
+  return markerAppearanceFromConfig(config, style)
 end
 
 function M._testClear()
@@ -4197,8 +4890,8 @@ end
 
 function M._testUx12() return { snapshot = K.snapshotClipboard, restore = K.restoreClipboard } end
 
-function M._testPromptFrameFor(selRect, screenFrame, size, gap)
-  return promptFrameFor(selRect, screenFrame, size, gap)
+function M._testPromptFrameFor(selRect, screenFrame, size, gap, edge, centerOn)
+  return promptFrameFor(selRect, screenFrame, size, gap, edge, centerOn)
 end
 
 function M._testDragEnvelope(a, b) return dragEnvelope(a, b) end
@@ -4209,6 +4902,10 @@ end
 
 function M._testHiddenByNotePrompt(rect) return hiddenByNotePrompt(rect) end
 
+function M._testCardDismissTap() return K.cardDismissTap end
+function M._testGlassDark() return K.GLASS_DARK end
+function M._testGlassPin(on) K.pinOn = on ~= false end
+function M._testPlanPin(anchor, spans, windowFrame, geometry) return K.planPin(anchor, spans, windowFrame, geometry) end
 function M._testUx6State()
   return { last = state.ux6Last, prompt = state.notePrompt,
            lastDragRect = state.lastDragRect }
@@ -4242,6 +4939,19 @@ function M._testWp10()
         dialogGuard = state.dialogGuard,
       }
     end,
+  }
+end
+
+function M._testUpdate()
+  return { check = K.checkUpdate, open = K.openRelease,
+           busy = function() return K.updateToken ~= nil end, url = function() return K.updateUrl end }
+end
+
+function M._testHsIcon()
+  return {
+    apply = K.applyHsIcon, restore = K.restoreHsIcon, set = K.setHideHsIcon,
+    setMenubar = function(bar) state.menubar = bar end,
+    hid = function() return state.hidHsIcon end,
   }
 end
 

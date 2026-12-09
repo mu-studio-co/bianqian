@@ -111,6 +111,7 @@ hs = {
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = source:match("^(.*)/tests/[^/]+$") or "."
 local controller = dofile(root .. "/overlay_controller.lua")
+controller._testGlassPin(false) -- glass-ui 便签钉另由 test_glass_ui.lua 管, 这里保持一行一画布口径
 local STATE_PATH = root .. "/runtime/iterm_state.json"
 local ANCHORS_PATH = root .. "/runtime/anchors.json"
 jsonFiles[STATE_PATH] = { session_id = "S", grid = { cols = 80, rows = 20 } }

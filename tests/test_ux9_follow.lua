@@ -10,9 +10,10 @@ local jsonWrites = {}
 
 local Canvas = {}
 Canvas.__index = Canvas
-for _, n in ipairs({ "level", "behavior", "clickActivating", "mouseCallback" }) do
+for _, n in ipairs({ "level", "behavior", "clickActivating" }) do
   Canvas[n] = function(self) return self end
 end
+function Canvas:mouseCallback(cb) self.cb = cb; return self end
 function Canvas:appendElements(...) self.elements = { ... }; return self end
 function Canvas:show() self.visible = true; return self end
 function Canvas:hide() self.visible = false; return self end
@@ -91,6 +92,7 @@ hs = {
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = source:match("^(.*)/tests/[^/]+$") or "."
 local controller = dofile(root .. "/overlay_controller.lua")
+controller._testGlassPin(false) -- glass-ui 便签钉另由 test_glass_ui.lua 管, 这里保持一行一画布口径
 local U = controller._testUx9()
 U.setRunning(true)
 
@@ -488,6 +490,44 @@ do
   for _, k in ipairs({ "vp_cap_hits", "vp_wall_hard", "vp_wall_under", "vp_snap_max" }) do
     assert(type(saved[k]) == "number", "落盘字段: " .. k)
   end
+end
+
+-- glass-ui 二期(12/09): 钉悬停才现身——"顺手 show"的滚轮预测/平移复用两条路不许把没悬停的钉翻出来
+do
+  controller._testGlassPin(true)
+  U.startScrollTap()
+  runTimers(T + 2)
+  T = T + 0.05
+  assert(controller._testRender(FRAME, stateWith(100, 0), ANCHORS, {}))
+  local items = U.state().items.a1
+  local pinI
+  for i, it in ipairs(items) do if it.pin then pinI = i end end
+  assert(pinI, "钉在 items 里")
+  local pin = U.state().canvases.a1[pinI]
+  assert(not pin.visible, "平时不画钉")
+  local x0 = pin:frame().y
+  wheel(2)
+  assert(not near(pin:frame().y, x0) and not pin.visible, "滚轮预测: 钉跟着挪, 但不现身")
+  -- 滚出可视区再滚回(previous.hidden=true) → 判决平移复用: 高亮照现, 钉仍藏
+  wheel(40)
+  assert(U.state().canvases.a1[1].visible == false, "滚出可视区")
+  T = T + 0.05
+  assert(controller._testRender(FRAME, stateWith(100, 0), ANCHORS, {}))
+  assert(U.state().canvases.a1[pinI] == pin, "平移复用同一个钉")
+  assert(U.state().canvases.a1[1].visible == true and not pin.visible, "复用: 高亮回来, 钉不跟着现")
+  -- 悬停中: 滚动预测时钉跟着现
+  local row = U.state().canvases.a1[1]
+  row.cb(row, "mouseEnter", "hit-a1-8")
+  assert(pin.visible, "悬停现身")
+  T = T + 0.05
+  wheel(1)
+  assert(pin.visible, "悬停中滚动: 钉照现")
+  runTimers(T + 1)
+  row.cb(row, "mouseExit", "hit-a1-8")
+  runTimers(T + 1)
+  assert(not pin.visible)
+  U.stopScrollTap()
+  controller._testGlassPin(false)
 end
 
 io.open = realOpen

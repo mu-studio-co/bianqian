@@ -43,16 +43,31 @@ class InstallerManifestTests(unittest.TestCase):
     def test_controller_runtime_sources_are_installed(self):
         """controller 用 ROOT .. "/x" 读的源码/页面/文档(.py/.js/.lua/.html/.md)也必须随装。
 
-        WP10 起扩到 .html/.md: 设置页 settings_panel.html、菜单"打开 README"。
+        WP10 起扩到 .html/.md: 设置页 settings_panel.html。(12/10 菜单「打开 README」撤为链公开库,
+        controller 不再读本机 README; README 仍随装供本地翻阅——见 test_readme_still_installed)
         运行时才生成的(template.txt 等)不在仓库里, 自然被 exists() 滤掉。
         """
         text = (ROOT / "overlay_controller.lua").read_text(encoding="utf-8")
         refs = set(re.findall(r'ROOT \.\. "/([\w.]+\.(?:py|js|lua|html|md))"', text))
         refs = {name for name in refs if (ROOT / name).exists()}
         self.assertIn("note_prompt_keys.js", refs)
-        self.assertTrue({"menubar_panel.lua", "settings_panel.html", "README.md", "strings.lua"} <= refs)
+        self.assertTrue({"menubar_panel.lua", "settings_panel.html", "strings.lua"} <= refs)
         missing = refs - required_files()
         self.assertFalse(missing, f"install.command required 缺: {sorted(missing)}")
+
+    def test_readme_still_installed(self):
+        self.assertIn("README.md", required_files())
+
+    def test_load_failure_restores_hammer_icon(self):
+        """五期(12/10): 便签藏了锤子又没加载起来 → 托管块先还原锤子, 菜单栏留一个入口。"""
+        import sys
+        sys.path.insert(0, str(ROOT))
+        import installer_helper
+        block = installer_helper.BLOCK
+        fail_branch = block[block.index("\nelse\n"):]
+        self.assertIn("pcall(hs.menuIcon, true)", fail_branch)
+        self.assertLess(fail_branch.index("pcall(hs.menuIcon, true)"), fail_branch.index("hs.alert.show"))
+        self.assertIn("install.command", fail_branch)
 
 
 if __name__ == "__main__":

@@ -225,6 +225,10 @@ assert(press(8, { flags = { cmd = true }, ch = "c" }) == false, "⌘ 组合键�
 runTimers(T + 0.1) -- 前台到位 → 开窗(不等 probe)
 assert(#webviews == 1 and U.prompt(), "probe 未回就已开窗")
 assert(webviews[1].htmlText:find("…", 1, true), "引文先占位")
+-- 三期: 量不到选区 → 以 iTerm 窗口(0,0,800,600)居中, 不是整屏居中; 底部阴影位加高放两行提示
+local r1 = webviews[1].rect
+assert(r1.x == 400 - 160 - 24 and r1.y == 300 - 25 - 24 and r1.w == 368 and r1.h == 50 + 24 + 40,
+  string.format("居中于 iTerm 窗: %s,%s %sx%s", r1.x, r1.y, r1.w, r1.h))
 assert(#posted == 0, "页面没 ready 前不重放")
 press(31, { ch = "o" }) -- 开窗后 ready 前的键也照样缓冲
 promptContent().callback({ body = { action = "ready" } })
@@ -246,6 +250,8 @@ local line = lastTiming()
 assert(line:find('"outcome":"saved"', 1, true) and line:find('"buffered":3', 1, true)
   and line:find('"replayed":6', 1, true), line)
 assert(not line:find("hio", 1, true), "时序里不落正文")
+assert(line:find('"placement":"center"', 1, true) and not line:find("fallback_reason", 1, true)
+  and not line:find("health_grace", 1, true), "三期尸检字段: 摆放方式; 没退原生就不写原因")
 lastTask():finish({ ok = true, anchor_id = "A1", session_id = "S" })
 
 -- ② 先按 Enter、probe 后回: 排队, 窗不关; probe 成功即落账
@@ -375,13 +381,79 @@ assert(reported, "如实报丢了几个键")
 lastTask():finish({ ok = true, anchor_id = "A4", session_id = "S" })
 
 -- ⑦b 原生框交卷时 probe 还没回 → 等; probe 失败 → 字进剪贴板并明说
+-- (B 线摘录修后: 原生框先等 probe ≤1s; 这里 probe 一直不回 → 封顶照开, 摘录只能是"…")
 reset()
 U.addHotkey()
 probeTask = lastTask()
-runTimers(T + 0.1) -- 原生框(阻塞)在这里返回 "!"
+local nTp7 = #textPromptCalls
+runTimers(T + 0.5)
+assert(#textPromptCalls == nTp7, "probe 未回: 原生框先等(≤1s), 不急着开")
+runTimers(T + 0.7) -- 封顶: 照开, 原生框(阻塞)在这里返回 "!"
+assert(#textPromptCalls == nTp7 + 1, "等满即开, 不无限等")
+assert(textPromptCalls[#textPromptCalls][2]:find("\n…$"), "真没摘录才是…")
 assert(lastTask() == probeTask, "probe 未回不 commit")
 probeTask:finish({ ok = false, error = "selection-offscreen" })
 assert(pasteboard == "!", "选区没了: 批注进剪贴板, 不凭空消失")
+
+-- ⑦c B 线摘录回归(用户 12/10 真机: 对话框"批注这段："下只剩"…"): 原生框在 probe 回来之前触发,
+-- 也要现取选区摘录; 按字符截(中文不切碎), 空白折叠
+reset()
+U.addHotkey()
+probeTask = lastTask()
+nTp7 = #textPromptCalls
+runTimers(T + 0.1)
+assert(#textPromptCalls == nTp7, "probe 在路上: 先等")
+local longQuote = string.rep("中文摘录", 40) -- 160 字
+probeTask:finish({ ok = true, quote = "选中的\n字  " .. longQuote, session_id = "S" })
+runTimers(T + 0.1)
+assert(#textPromptCalls == nTp7 + 1, "probe 回来即开")
+local body = textPromptCalls[#textPromptCalls][2]
+assert(body:find("选中的 字 中文摘录", 1, true), "摘录带进对话框: " .. body)
+assert(body:find("…$") and utf8.len(body), "超长按字符截, 不切碎 UTF-8")
+local excerpt = body:match("\n([^\n]*)$")
+assert(utf8.len(excerpt) == 121, "120 字 + …: " .. tostring(utf8.len(excerpt)))
+assert(lastTask().args[2] == "commit", "照常落账")
+lastTask():finish({ ok = true, anchor_id = "A7c", session_id = "S" })
+
+-- ⑦e 等的时候 probe 失败且没打字: 不开空框, 只报错(与"窗还没开就失败"同口径)
+reset()
+U.addHotkey()
+probeTask = lastTask()
+nTp7 = #textPromptCalls
+local nAlerts = #alerts
+runTimers(T + 0.1)
+probeTask:finish({ ok = false, error = "selection-offscreen" })
+runTimers(T + 0.2)
+assert(#textPromptCalls == nTp7, "没字不开空框")
+assert(#alerts > nAlerts, "报错")
+assert(U.keyBuffer() == nil, "收键击缓冲")
+runTimers(T + 0.5)
+assert(lastTiming():find('"outcome":"probe-failed"', 1, true), lastTiming())
+
+-- ⑦f 等的时候 probe 失败但她已打字: 照开框保住字(预填, 摘录位"…"), 交卷进剪贴板并明说
+reset()
+U.addHotkey()
+probeTask = lastTask()
+nTp7 = #textPromptCalls
+runTimers(T + 0.1) -- 已进入等待
+press(4, { ch = "h" })
+probeTask:finish({ ok = false, error = "selection-offscreen" })
+runTimers(T + 0.2)
+assert(#textPromptCalls == nTp7 + 1, "有字照开框")
+local c7f = textPromptCalls[#textPromptCalls]
+assert(c7f[3] == "h" and c7f[2]:find("\n…$"), "预填她的字, 摘录位…")
+assert(pasteboard == "h!", "交卷进剪贴板, 字不丢: " .. tostring(pasteboard))
+
+-- ⑦d 等待中 stop(): 不再弹阻塞框, 流程按取消收尾
+reset()
+U.addHotkey()
+probeTask = lastTask()
+nTp7 = #textPromptCalls
+runTimers(T + 0.1)
+probeTask.terminate = function() end
+controller.stop()
+runTimers(T + 1.5)
+assert(#textPromptCalls == nTp7, "stop 后不弹原生框")
 webviewMode = "ok"
 
 -- ⑧ 未触发时零监听; 重放事件不被自己回收
@@ -866,10 +938,10 @@ do
   reset()
   clipState.writes = 0
   dragWithCopy("选中的那句话")
-  webviewMode = "nil" -- 原生框: 交卷后 probe 才失败
+  webviewMode = "nil" -- 原生框: probe 等满 1s 未回照开, 交卷后 probe 才失败
   U.addHotkey()
   probeTask = lastTask()
-  runTimers(T + 0.1)
+  runTimers(T + 1.2)
   probeTask:finish({ ok = false, error = "selection-offscreen" })
   assert(pasteboard == "!" and clipState.writes == 0, "批注进剪贴板, 不被快照覆盖")
   webviewMode = "ok"
@@ -894,6 +966,24 @@ do
   assert(C.restore(snap, "a long quote…") == "restored")
   assert(C.restore(nil, "q") == "none")
 end
+
+-- 三期(12/09, 用户认亲 = 路径 B 原生框): 健康检查两检都不过 → 退原生; 尸检字段落盘只有枚举
+reset()
+jsResult = "undefined"
+U.addHotkey()
+lastTask():finish({ ok = true, quote = "q", session_id = "S" })
+runTimers(T + 0.1)
+local nTp = #textPromptCalls
+runTimers(T + 0.45) -- 首检不过: 宽限, 还不退
+assert(#textPromptCalls == nTp, "首检不过先宽限")
+runTimers(T + 0.7) -- 二检仍不过: 退原生
+assert(#textPromptCalls == nTp + 1, "二检不过退原生")
+lastTask():finish({ ok = true, anchor_id = "A9", session_id = "S" })
+runTimers(T + 0.5)
+local fl = lastTiming()
+assert(fl:find('"fallback_reason":"js-health-failed"', 1, true) and fl:find('"health_grace":1', 1, true), fl)
+assert(fl:find('"carrier":"textPrompt"', 1, true), "载体如实记原生")
+jsResult = "function"
 
 controller.refresh = realRefresh
 io.open = realOpen

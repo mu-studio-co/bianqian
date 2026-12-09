@@ -1,4 +1,4 @@
--- Annotate · user-visible strings (i18n).
+-- Bianqian · user-visible strings (i18n).
 -- One dictionary per language; English is the default and the fallback.
 -- Lookup order: chosen language → en → the key itself (never crashes).
 -- Placeholders are string.format specs and must match across languages
@@ -14,11 +14,13 @@ S.DEFAULT = "en"
 S.LANGUAGES = { "en", "zh" }
 
 S.en = {
-  ["app.name"] = "Annotate",
+  ["app.name"] = "Bianqian",
 
   -- note prompt
   ["prompt.placeholder"] = "Add a note… ↵ Save · Esc Cancel",
   ["prompt.fallback_message"] = "Note on this selection:\n%s",
+  ["prompt.unlocated_hint"] = "Couldn't locate the selection on screen, so the box opened here. The note still attaches to the text you selected.",
+  ["prompt.native_hint"] = "Appearance still loading — write your note here",
   ["prompt.save"] = "Save",
   ["prompt.cancel"] = "Cancel",
   ["prompt.kept_in_clipboard"] = "Your note wasn't saved, so it was copied to the clipboard.",
@@ -26,9 +28,9 @@ S.en = {
   ["prompt.keys_lost"] = { one = "%d keystroke didn't reach the note box. Please retype it.", other = "%d keystrokes didn't reach the note box. Please retype them." },
 
   -- bridge / runtime
-  ["bridge.no_python"] = "Annotate can't find its Python runtime. Run install.command again.",
+  ["bridge.no_python"] = "Bianqian can't find its Python runtime. Run install.command again.",
   ["bridge.busy"] = "Still working on the previous action…",
-  ["bridge.start_failed"] = "Couldn't start the Annotate bridge.",
+  ["bridge.start_failed"] = "Couldn't start the Bianqian bridge.",
   ["bridge.auth_timeout"] = "Timed out waiting for iTerm2 permission. Try again and click Allow.",
   ["bridge.archived"] = {
     one = "📦 Archived %d note from a closed session. Run `overlay_bridge.py orphans copy` to copy it to the clipboard.",
@@ -40,7 +42,7 @@ S.en = {
   ["error.empty-ledger"] = "No notes to send.",
   ["error.stale-selection"] = "The selection has expired. Select it again.",
   ["error.no-pending-selection"] = "The selection was lost. Select it again.",
-  ["error.generic"] = "Annotate error: %s",
+  ["error.generic"] = "Bianqian error: %s",
 
   -- results
   ["note.saved_unanchored"] = "Note saved. The text has scrolled away, so it isn't highlighted for now.",
@@ -52,6 +54,7 @@ S.en = {
 
   -- settings / config writes
   ["config.write_failed_ux5"] = "Couldn't save the Drag to Annotate setting: %s",
+  ["config.write_failed_hs_icon"] = "Couldn't save the Hammerspoon icon setting: %s",
   ["config.write_failed_marker"] = "Couldn't save the highlight style: %s",
   ["config.write_failed_template"] = "Couldn't save the template: %s",
   ["config.write_failed_language"] = "Couldn't save the language: %s",
@@ -59,7 +62,7 @@ S.en = {
   ["settings.unavailable"] = "The settings panel couldn't be loaded.",
   ["settings.open_failed"] = "Couldn't open Settings: %s",
   ["settings.blocked_by_prompt"] = "Finish the note you're writing before opening Settings.",
-  ["settings.title"] = "Annotate Settings",
+  ["settings.title"] = "Bianqian Settings",
 
   -- diagnostics export (UX#7 second cause)
   ["diag.exported"] = { one = "Saved diagnostics (%d record) to the Desktop: %s", other = "Saved diagnostics (%d records) to the Desktop: %s" },
@@ -77,12 +80,14 @@ S.en = {
   ["menu.focus_iterm"] = "Switch to iTerm to send or clear",
   ["menu.drag_toggle"] = "Drag to Annotate",
   ["menu.settings"] = "Settings…",
-  ["menu.reload"] = "Reload Config",
-  ["menu.readme"] = "Open README",
+  ["menu.reload"] = "Reload Engine",
+  ["menu.console"] = "Hammerspoon Console…",
+  ["menu.hint"] = "Select text, then ⌘⇧A to add a note",
+  ["menu.guide"] = "Full Guide…",
   ["menu.export_diag"] = "Export Diagnostics…",
   ["menu.build_failed"] = "Menu failed to build: %s",
   ["menu.icon_fallback"] = "✎",
-  ["menu.tooltip"] = "Annotate",
+  ["menu.tooltip"] = "Bianqian",
 
   -- note card buttons (UX#13)
   ["card.minimize_hint"] = "Collapse (the note stays)",
@@ -96,11 +101,10 @@ S.en = {
 
   -- highlight presets
   ["color.caramel"] = "Caramel",
-  ["color.honey"] = "Honey",
-  ["color.mint"] = "Mint",
-  ["color.mist"] = "Mist Blue",
-  ["color.rose"] = "Rose",
-  ["color.graphite"] = "Graphite",
+  ["color.blue"] = "Blue",
+  ["color.violet"] = "Violet",
+  ["color.coral"] = "Coral",
+  ["color.teal"] = "Teal",
 
   -- settings page
   ["page.language"] = "Language",
@@ -114,6 +118,17 @@ S.en = {
   ["page.sample.note2"] = "one more note",
   ["page.drag.title"] = "Drag to Annotate",
   ["page.drag.hint"] = "Drag-select text in iTerm, then press ↵ to add a note (⌥⌘⇧A still works). An empty drag across Claude Code's input box pastes your notes there, like ⌘⇧S; turning this off turns that off too.",
+  ["page.hsicon.title"] = "Hide Hammerspoon Icon",
+  ["page.hsicon.hint"] = "Keep only the note icon in the menu bar. Turn off to bring the hammer back.",
+  ["page.update.title"] = "Version",
+  ["page.update.button"] = "Check for Updates",
+  ["page.update.checking"] = "Checking…",
+  ["page.update.latest"] = "You're up to date ✓",
+  ["page.update.newer"] = "Version {v} is available",
+  ["page.update.open"] = "Open Release Page",
+  ["page.update.not_found"] = "No release info yet. Try again later.",
+  ["page.update.rate_limited"] = "GitHub is busy right now. Try again in a few minutes.",
+  ["page.update.network"] = "Couldn't reach GitHub. Check your connection and try again.",
   ["page.highlight.title"] = "Highlight",
   ["page.highlight.strength"] = "Strength",
   ["page.highlight.sample_before"] = "Notes are ",
@@ -123,10 +138,12 @@ S.en = {
 }
 
 S.zh = {
-  ["app.name"] = "便签回帖",
+  ["app.name"] = "便签",
 
   ["prompt.placeholder"] = "批注… ↵ 记下 · Esc 取消",
   ["prompt.fallback_message"] = "批注这段：\n%s",
+  ["prompt.unlocated_hint"] = "没量到选中位置，输入框先放这儿；便签照常挂在选中的那段字上。",
+  ["prompt.native_hint"] = "外观加载中，请先在此批注",
   ["prompt.save"] = "记下",
   ["prompt.cancel"] = "取消",
   ["prompt.kept_in_clipboard"] = "批注没能记下，原文已复制到剪贴板",
@@ -154,6 +171,7 @@ S.zh = {
   ["clear.confirm_button"] = "清空",
 
   ["config.write_failed_ux5"] = "划拉开关没写进去：%s",
+  ["config.write_failed_hs_icon"] = "锤子图标开关没写进去：%s",
   ["config.write_failed_marker"] = "高亮外观没写进去：%s",
   ["config.write_failed_template"] = "模版没写进去：%s",
   ["config.write_failed_language"] = "语言设置没写进去：%s",
@@ -161,7 +179,7 @@ S.zh = {
   ["settings.unavailable"] = "设置面板没加载上",
   ["settings.open_failed"] = "设置窗没打开：%s",
   ["settings.blocked_by_prompt"] = "先写完手上这条批注，再开设置",
-  ["settings.title"] = "便签回帖 · 设置",
+  ["settings.title"] = "便签设置",
 
   ["diag.exported"] = "诊断已导出到桌面（%d 条记录）：%s",
   ["diag.export_failed"] = "诊断导出失败：%s",
@@ -177,12 +195,14 @@ S.zh = {
   ["menu.focus_iterm"] = "先切回 iTerm 再发射/清空",
   ["menu.drag_toggle"] = "划拉建签",
   ["menu.settings"] = "设置…",
-  ["menu.reload"] = "重载配置",
-  ["menu.readme"] = "打开 README",
+  ["menu.reload"] = "重载引擎",
+  ["menu.console"] = "Hammerspoon 控制台…",
+  ["menu.hint"] = "选中文字 ⌘⇧A 建签",
+  ["menu.guide"] = "完整说明…",
   ["menu.export_diag"] = "导出诊断…",
   ["menu.build_failed"] = "菜单构建失败：%s",
   ["menu.icon_fallback"] = "签",
-  ["menu.tooltip"] = "便签回帖",
+  ["menu.tooltip"] = "便签",
 
   ["card.minimize_hint"] = "收起（便签还在）",
   ["card.delete_hint"] = "删除这条便签",
@@ -194,11 +214,10 @@ S.zh = {
   ["status.unavailable"] = "（暂不可见）",
 
   ["color.caramel"] = "焦糖",
-  ["color.honey"] = "蜂蜜",
-  ["color.mint"] = "薄荷",
-  ["color.mist"] = "雾蓝",
-  ["color.rose"] = "藕粉",
-  ["color.graphite"] = "石墨",
+  ["color.blue"] = "苹果蓝",
+  ["color.violet"] = "堇紫",
+  ["color.coral"] = "珊瑚",
+  ["color.teal"] = "青碧",
 
   ["page.language"] = "语言",
   ["page.template.title"] = "回灌行模版",
@@ -211,6 +230,17 @@ S.zh = {
   ["page.sample.note2"] = "再写一句",
   ["page.drag.title"] = "划拉建签",
   ["page.drag.hint"] = "在 iTerm 里拖选文字，按 ↵ 直接建签（⌥⌘⇧A 不受影响）。在 Claude Code 输入框里空划拉一下＝⌘⇧S 贴入便签；关掉划拉建签，空划拉贴入也随之关闭",
+  ["page.hsicon.title"] = "隐藏 Hammerspoon 图标",
+  ["page.hsicon.hint"] = "菜单栏只留一枚便签；关掉即恢复锤子",
+  ["page.update.title"] = "版本",
+  ["page.update.button"] = "检查更新",
+  ["page.update.checking"] = "正在检查…",
+  ["page.update.latest"] = "已是最新版本 ✓",
+  ["page.update.newer"] = "有新版 {v}",
+  ["page.update.open"] = "打开发布页",
+  ["page.update.not_found"] = "暂时查不到发布信息，稍后再试",
+  ["page.update.rate_limited"] = "GitHub 暂时忙不过来，过几分钟再试",
+  ["page.update.network"] = "连不上 GitHub，检查一下网络再试",
   ["page.highlight.title"] = "高亮外观",
   ["page.highlight.strength"] = "浓度",
   ["page.highlight.sample_before"] = "便签会",

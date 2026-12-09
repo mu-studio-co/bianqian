@@ -224,8 +224,10 @@ assert(slurp(tpl) == nil, "空模版 = 删文件 = 回默认")
 assert(P.writeTemplate(tpl, ""), "文件不存在时清空也算成功")
 
 -- —— 设置窗位置 + 页面拼装 ——
-local f = P.settingsFrame({ x = 0, y = 25, w = 1440, h = 800 })
-assert(f.w == 440 and f.h == 520 and f.x == 500 and f.y == 25 + (800 - 520) / 3)
+local f = P.settingsFrame({ x = 0, y = 25, w = 1440, h = 1000 })
+assert(f.w == 440 and f.h == 880 and f.x == 500 and f.y == 25 + (1000 - 880) / 3, "整窗宽松化 880: 内容不滚")
+f = P.settingsFrame({ x = 0, y = 25, w = 1440, h = 875 })
+assert(f.h == 875 and f.y == 25, "13 寸屏放不下: 按屏夹")
 f = P.settingsFrame({ x = 0, y = 0, w = 300, h = 400 })
 assert(f.w == 300 and f.h == 400)
 f = P.settingsFrame(nil)
@@ -242,6 +244,47 @@ assert(html:find("var BOOT = ", 1, true))
 html = P.settingsHtml(page, {}, "var x = '%1 %%';")
 assert(html:find("var x = '%1 %%';", 1, true))
 
+-- 用户 12/10: 设置窗可拉大小的最小一档
+assert(P.clampSettingsFrame({ x = 1, y = 2, w = 440, h = 880 }) == nil)
+assert(P.clampSettingsFrame({ x = 1, y = 2, w = 360, h = 400 }) == nil, "正好最小不动")
+local cf = P.clampSettingsFrame({ x = 1, y = 2, w = 100, h = 900 })
+assert(cf.x == 1 and cf.y == 2 and cf.w == 360 and cf.h == 900, "只夹窄的那一维")
+cf = P.clampSettingsFrame({ x = 1, y = 2, w = 500, h = 50 })
+assert(cf.w == 500 and cf.h == 400)
+assert(P.clampSettingsFrame(nil) == nil and P.clampSettingsFrame({}) == nil)
+
+-- 检查更新(v1.1.0 第六件): 版本解析/比较、地址白名单、回包结论
+assert(P.VERSION == "1.1.0")
+assert(table.concat(P.parseVersion("v1.2.3"), ".") == "1.2.3" and table.concat(P.parseVersion("1.2"), ".") == "1.2.0")
+assert(table.concat(P.parseVersion("V2.0.0-rc1"), ".") == "2.0.0", "预发布后缀忽略")
+assert(P.parseVersion("latest") == nil and P.parseVersion(nil) == nil and P.parseVersion("") == nil)
+assert(P.parseVersion("build 7") == nil and P.parseVersion("release-1.2.0") == nil, "版本号必须打头, 不在字里乱捞数字")
+assert(P.compareVersions("v1.10.0", "1.9.0") == 1, "按数字比, 不按字典序")
+assert(P.compareVersions("1.1.0", "v1.1") == 0 and P.compareVersions("1.0.9", "1.1.0") == -1)
+assert(P.compareVersions("1.1.0.1", "1.1.0") == 1 and P.compareVersions("x", "1.0") == nil)
+assert(P.safeReleaseUrl("https://github.com/mu-studio-co/bianqian/releases/tag/v1.2.0")
+  == "https://github.com/mu-studio-co/bianqian/releases/tag/v1.2.0")
+for _, bad in ipairs({ "http://github.com/a", "https://github.com.evil.io/a", "https://evil.io/github.com/",
+                       "javascript:alert(1)", "https://github.com/a?x=1", 42 }) do
+  assert(P.safeReleaseUrl(bad) == P.RELEASES_PAGE, tostring(bad))
+end
+local dec = function(t) local fn = load("return " .. t); return fn and fn() end
+local v = P.updateVerdict(200, '{ tag_name = "v1.2.0", html_url = "https://github.com/r/t" }', dec, "1.1.0")
+assert(v.kind == "newer" and v.tag == "v1.2.0" and v.url == "https://github.com/r/t")
+v = P.updateVerdict(200, '{ tag_name = "1.2", html_url = "https://evil.io" }', dec, "1.1.0")
+assert(v.kind == "newer" and v.tag == "v1.2.0" and v.url == P.RELEASES_PAGE, "tag 规整 + 地址兜回")
+assert(P.updateVerdict(200, '{ tag_name = "v1.1.0" }', dec, "1.1.0").kind == "latest")
+assert(P.updateVerdict(200, '{ tag_name = "v1.0.0" }', dec, "1.1.0").kind == "latest", "远端更旧也算最新")
+assert(P.updateVerdict(200, '{ name = "x" }', dec).kind == "network", "没 tag_name")
+assert(P.updateVerdict(200, "(", dec).kind == "network", "解析失败")
+assert(P.updateVerdict(200, nil, function() error("boom") end).kind == "network", "decode 抛错")
+assert(P.updateVerdict(404).kind == "not-found" and P.updateVerdict(403).kind == "rate-limited")
+assert(P.updateVerdict(429).kind == "rate-limited" and P.updateVerdict(-1).kind == "network")
+assert(P.updateVerdict(500).kind == "network" and P.updateVerdict(nil).kind == "network")
+assert(P.updateVerdict(500, '{ tag_name = "v9.0.0" }', dec).kind == "network", "非 200 带正文也不认")
+assert(P.updateVerdict(304, '{ tag_name = "v9.0.0" }', dec).kind == "network")
+assert(P.updateVerdict(200, '{ tag_name = "v1.1.0" }', dec).kind == "latest", "缺省比 P.VERSION")
+
 -- 图标线稿: 18pt 画布内, 主轮廓闭合
 for _, seg in ipairs(P.ICON_SEGMENTS) do
   for _, pt in ipairs(seg) do assert(pt.x >= 1 and pt.x <= 17 and pt.y >= 1 and pt.y <= 17) end
@@ -252,8 +295,55 @@ os.execute("rm -rf '" .. tmp .. "'")
 -- UX#7 第二病因: 导出诊断入口常驻菜单末尾(无锚/iTerm 不在前台也可用)
 do
   local mm = build({ anchors = {}, ux5 = false, itermFocused = false })
-  local last = mm[#mm]
+  local last = mm[#mm - 2]
   assert(last.action == "exportDiag" and not last.disabled and last.title == tzh("menu.export_diag"))
+  -- 用户 12/10 菜单瘦身: 「打开 README」撤, 换灰字热键提示 + 完整说明
+  local guide = mm[#mm - 3]
+  local hint = mm[#mm - 4]
+  assert(guide.action == "guide" and guide.title == tzh("menu.guide"), "完整说明")
+  assert(hint.disabled and not hint.action and hint.title == tzh("menu.hint"), "灰字提示, 不可点")
+  for _, item in ipairs(mm) do assert(item.action ~= "readme", "本机 README 入口已撤") end
+  assert(P.GUIDE_URL == "https://github.com/mu-studio-co/bianqian")
+  -- 五期: 分隔线后垫底 Hammerspoon 控制台
+  assert(mm[#mm - 1].separator and mm[#mm].action == "console" and mm[#mm].title == tzh("menu.console"))
+end
+do
+  assert(P.hideHsIcon(nil) and P.hideHsIcon({}) and P.hideHsIcon({ hide_hs_icon = true }), "缺省藏")
+  assert(not P.hideHsIcon({ hide_hs_icon = false }), "只有显式 false 不藏")
+  local src = { ux5 = { enabled = true } }
+  local out = P.withHideHsIcon(src, false)
+  assert(out.hide_hs_icon == false and out.ux5 == src.ux5 and src.hide_hs_icon == nil, "不改原表")
+  assert(P.withHideHsIcon({}, true).hide_hs_icon == true)
+end
+
+-- accent-palette(12/09): 撤旧留五 · 预设自带深浅透明度 · 手调优先 · outline 不吃预设
+do
+  local ids = {}
+  for _, p in ipairs(P.MARKER_PRESETS) do table.insert(ids, p.id .. "=" .. p.hex) end
+  assert(table.concat(ids, ",") == "caramel=#B85C1E,blue=#0A84FF,violet=#7C6CFF,coral=#FF7A59,teal=#14B8A6",
+    table.concat(ids, ","))
+  assert(P.presetAlpha("caramel", "#B85C1E", "light") == 0.28 and P.presetAlpha("caramel", "#b85c1e", "dark") == 0.28,
+    "焦糖保位保参, 深浅都 0.28")
+  assert(P.presetAlpha("blue", "#0A84FF", "light") == 0.20 and P.presetAlpha("blue", "#0A84FF", "dark") == 0.28)
+  assert(P.presetAlpha("blue", "#0A84FF", nil) == 0.20, "外观未知按浅色")
+  assert(P.presetAlpha("blue", "#7C6CFF", "dark") == nil, "预设名与颜色对不上不认")
+  assert(P.presetAlpha("nope", "#0A84FF", "dark") == nil and P.presetAlpha(nil, nil, "dark") == nil)
+  -- 点预设: fill 清手调 alpha, 其它键不丢
+  local c0 = { marker = { mode = "fill", color = "#B85C1E", alpha = 0.5, stroke_width = 3 }, ux5 = { enabled = true } }
+  local o = P.withPreset(c0, "teal")
+  assert(o.marker.preset == "teal" and o.marker.color == "#14B8A6" and o.marker.alpha == nil)
+  assert(o.marker.stroke_width == 3 and o.ux5.enabled == true and c0.marker.alpha == 0.5, "不改原表")
+  -- outline: 手调值保留(并按 outline 量程钳), 没手调就留空走 0.92 默认
+  o = P.withPreset({ marker = { mode = "outline", alpha = 0.7 } }, "coral")
+  assert(o.marker.mode == "outline" and o.marker.alpha == 0.7 and o.marker.preset == "coral")
+  assert(P.withPreset({ marker = { mode = "outline" } }, "coral").marker.alpha == nil)
+  -- 旧平铺写法迁入 marker
+  o = P.withPreset({ mode = "outline", alpha = 0.6, color = "#000000" }, "blue")
+  assert(o.marker.mode == "outline" and o.marker.alpha == 0.6 and o.mode == nil and o.color == nil)
+  assert(P.withPreset({}, "honey") == nil and P.withPreset({}, nil) == nil, "未知预设不落盘")
+  -- 滑杆手调后 preset 名留着, 但手调 alpha 赢
+  o = P.withMarker(P.withPreset({}, "blue"), "#0A84FF", 0.45)
+  assert(o.marker.preset == "blue" and o.marker.alpha == 0.45)
 end
 
 print("WP10 panel contract ok")

@@ -15,17 +15,101 @@ P.ALPHA_MIN, P.ALPHA_MAX = 0.1, 0.6 -- fill(默认): 透字可读
 -- outline 只描边, 默认 0.92; 同一根滑杆按模式换量程, 改色不会把描边压淡。
 P.ALPHA_RANGE = { fill = { 0.1, 0.6 }, outline = { 0.3, 1.0 } }
 P.TEMPLATE_DEBOUNCE = 0.6
-P.SETTINGS_SIZE = { w = 440, h = 520 }
--- 高亮预设色板: 第一个 = DEFAULT_MARKER 焦糖, 其余按奶油纸面上的可读性挑。
--- name 是 strings.lua 里的文案 key, 页面按当前语言翻译。
+-- glass-ui(用户 12/09 批加高): 内容总高 550px; 580 = 550 + 标题栏 ~28 + 余量,
+-- 五期(12/10)加「隐藏锤子」一行, headless 实量英文 +84(中文 +59) → 664;
+-- 第六件加「版本/检查更新」一节; 用户 点单整窗宽松化 + 锤子开关自立一卡(7 张卡),
+-- 实量英文内容底 825(结果行定高, 有无结果不跳) → 880。13" 屏放不下时按屏夹, 少量滚动。
+-- 不论 hs.webview 的 frame 是窗框还是内容区都不用滚。小屏仍按屏幕夹, 届时可滚。
+P.SETTINGS_SIZE = { w = 440, h = 880 }
+-- 用户 12/10: 窗可拉大小(往小拉内容滚动); 最小一档防拉成邮票; 不记尺寸(零状态, 关窗回默认)
+P.SETTINGS_MIN = { w = 360, h = 400 }
+
+-- 拉到比最小还小 → 夹回最小(保左上角); 不小于最小 → nil(不动)
+function P.clampSettingsFrame(f, min)
+  min = min or P.SETTINGS_MIN
+  if type(f) ~= "table" or not f.w or not f.h then return nil end
+  if f.w >= min.w and f.h >= min.h then return nil end
+  return { x = f.x, y = f.y, w = math.max(f.w, min.w), h = math.max(f.h, min.h) }
+end
+
+-- 检查更新(v1.1.0 第六件, 用户 定调: 纯主动, 零角标零自查零落盘)。
+-- 版本号只住这里; 发版脚本守门: --tag vX.Y.Z 必须等于本常量, 否则中止。
+P.VERSION = "1.1.0"
+P.RELEASES_API = "https://api.github.com/repos/mu-studio-co/bianqian/releases/latest"
+P.RELEASES_PAGE = "https://github.com/mu-studio-co/bianqian/releases"
+P.GUIDE_URL = "https://github.com/mu-studio-co/bianqian"
+P.UPDATE_TIMEOUT = 8
+
+-- "v1.2.3" / "1.2" / "1.2.3-rc1" → {1,2,3}; 认不出 → nil(预发布后缀忽略)
+function P.parseVersion(text)
+  if type(text) ~= "string" then return nil end
+  local core = text:match("^%s*[vV]?(%d+[%d%.]*)")
+  if not core then return nil end
+  local out = {}
+  for n in core:gmatch("%d+") do out[#out + 1] = tonumber(n) end
+  while #out < 3 do out[#out + 1] = 0 end
+  return out
+end
+
+function P.compareVersions(a, b)
+  local x, y = P.parseVersion(a), P.parseVersion(b)
+  if not x or not y then return nil end
+  for i = 1, math.max(#x, #y) do
+    local m, n = x[i] or 0, y[i] or 0
+    if m ~= n then return m < n and -1 or 1 end
+  end
+  return 0
+end
+
+-- 只放行 GitHub 自家页面; 别的一律回固定 Release 页
+function P.safeReleaseUrl(url)
+  if type(url) == "string" and url:match("^https://github%.com/[%w%-%._/]+$") then return url end
+  return P.RELEASES_PAGE
+end
+
+-- hs.http 回包 → 结论(只取 tag_name / html_url 两个字段, 正文不留)
+-- kind: latest | newer | not-found | rate-limited | network
+function P.updateVerdict(status, body, decode, current)
+  current = current or P.VERSION
+  status = tonumber(status) or -1
+  if status == 404 then return { kind = "not-found" } end
+  if status == 403 or status == 429 then return { kind = "rate-limited" } end
+  if status ~= 200 then return { kind = "network" } end
+  local ok, data = pcall(decode, body or "")
+  local tag = ok and type(data) == "table" and data.tag_name or nil
+  local cmp = P.compareVersions(tag, current)
+  if not cmp then return { kind = "network" } end
+  if cmp > 0 then
+    return { kind = "newer", tag = "v" .. table.concat(P.parseVersion(tag), "."), url = P.safeReleaseUrl(data.html_url) }
+  end
+  return { kind = "latest" }
+end
+-- 高亮预设色板(accent-palette, 评审 12/09 批: 撤旧留五, 供 用户 并列实测钦定):
+-- 第一个 = DEFAULT_MARKER 焦糖(用户 11/27 奶油底定稿, 深浅都 0.28 保位保参);
+-- 其余四色出自 glass-notes 交接稿 §2: 浅色 20% / 深色 28%(跟系统外观)。
+-- alpha 只管 fill; outline 沿用自己的量程与默认。name 是 strings.lua 文案 key。
+-- 旧色块撤下只撤入口: appearance.json 里任意 #RRGGBB 照读照画。
+-- —— 2026-12-09
 P.MARKER_PRESETS = {
-  { name = "color.caramel", hex = "#B85C1E" },
-  { name = "color.honey", hex = "#D9A22E" },
-  { name = "color.mint", hex = "#3E9E7A" },
-  { name = "color.mist", hex = "#4A7FB5" },
-  { name = "color.rose", hex = "#C76B8A" },
-  { name = "color.graphite", hex = "#6B6B6B" },
+  { id = "caramel", name = "color.caramel", hex = "#B85C1E", alpha = { light = 0.28, dark = 0.28 } },
+  { id = "blue", name = "color.blue", hex = "#0A84FF", alpha = { light = 0.20, dark = 0.28 } },
+  { id = "violet", name = "color.violet", hex = "#7C6CFF", alpha = { light = 0.20, dark = 0.28 } },
+  { id = "coral", name = "color.coral", hex = "#FF7A59", alpha = { light = 0.20, dark = 0.28 } },
+  { id = "teal", name = "color.teal", hex = "#14B8A6", alpha = { light = 0.20, dark = 0.28 } },
 }
+
+function P.findPreset(id)
+  for _, p in ipairs(P.MARKER_PRESETS) do if p.id == id then return p end end
+  return nil
+end
+
+-- 预设的 fill 透明度; style = "dark" 取深色, 其余一律浅色。
+-- 预设名与颜色对不上(手改过 hex)就不认预设, 返回 nil 走默认。
+function P.presetAlpha(id, hex, style)
+  local p = P.findPreset(id)
+  if not p or type(hex) ~= "string" or hex:upper() ~= p.hex then return nil end
+  return style == "dark" and p.alpha.dark or p.alpha.light
+end
 
 -- 文案翻译函数由 controller 注入(input.t / handlers.t); 缺席时显示 key, 绝不崩。
 local function keyOnly(key) return key end
@@ -124,8 +208,13 @@ function P.buildMenuModel(input)
   add({ title = t("menu.settings"), action = "settings" })
   add({ separator = true })
   add({ title = t("menu.reload"), action = "reload" })
-  add({ title = t("menu.readme"), action = "readme" })
+  -- 用户 12/10 瘦身: 菜单只留唯一看不到的热键一行(灰字) + 完整说明链公开库 README
+  add({ title = t("menu.hint"), disabled = true })
+  add({ title = t("menu.guide"), action = "guide" })
   add({ title = t("menu.export_diag"), action = "exportDiag" })
+  -- 五期(12/10): 藏锤后控制台唯一入口, 分隔线后垫底
+  add({ separator = true })
+  add({ title = t("menu.console"), action = "console" })
   return model
 end
 
@@ -160,6 +249,17 @@ function P.withUx5(config, enabled)
   return out
 end
 
+-- 五期·一签一icon: 缺省藏 HS 锤子(只有显式 false 才不藏)
+function P.hideHsIcon(config)
+  return not (type(config) == "table" and config.hide_hs_icon == false)
+end
+
+function P.withHideHsIcon(config, hide)
+  local out = shallowCopy(config)
+  out.hide_hs_icon = hide == true
+  return out
+end
+
 function P.alphaRange(mode)
   return P.ALPHA_RANGE[mode] or P.ALPHA_RANGE.fill
 end
@@ -190,6 +290,23 @@ function P.withMarker(config, hex, alpha)
   marker.color = hex:upper()
   marker.alpha = P.clampAlpha(alpha, marker.mode == "outline" and "outline" or "fill")
   out.marker = marker
+  return out
+end
+
+-- 点预设色块: 记 preset+color; fill 清掉手调 alpha, 回到预设自己的深浅透明度;
+-- outline 保留手调值(预设 alpha 不管描边)。未知 id 返回 nil(调用方不写盘)。
+function P.withPreset(config, id)
+  local p = P.findPreset(id)
+  if not p then return nil end
+  local out = P.withMarker(config, p.hex, 0.5)
+  local old = type(config) == "table" and (type(config.marker) == "table" and config.marker or config) or {}
+  local marker = out.marker
+  marker.preset = p.id
+  if marker.mode == "outline" then
+    marker.alpha = old.alpha ~= nil and P.clampAlpha(old.alpha, "outline") or nil
+  else
+    marker.alpha = nil
+  end
   return out
 end
 
@@ -386,15 +503,18 @@ function P.openSettings(ctx)
     view = hs.webview.new({ x = f.x, y = f.y, w = f.w, h = f.h },
       { developerExtrasEnabled = false }, content)
     if not view then error("webview-new-nil") end
-    view:windowStyle({ "titled", "closable" })
+    view:windowStyle({ "titled", "closable", "resizable" })
     view:shadow(true)
-    view:windowTitle(ctx.title or "Annotate Settings")
+    view:windowTitle(ctx.title or "Bianqian Settings")
     view:allowTextEntry(true)
     view:deleteOnClose(true)
-    view:windowCallback(function(action)
+    view:windowCallback(function(action, _, frame)
       if action == "closing" then
         view = nil -- 窗口自己在拆, 不再 delete
         handle.close()
+      elseif action == "frameChange" and view then
+        local fixed = P.clampSettingsFrame(frame)
+        if fixed then pcall(function() view:frame(fixed) end) end
       end
     end)
     view:html(P.settingsHtml(ctx.htmlTemplate, ctx.boot, ctx.keysJs))

@@ -35,7 +35,8 @@ if bianqianOk then
   bianqianOverlay = bianqianController
   bianqianOverlay.start()
 else
-  hs.alert.show("便签回帖加载失败，请重跑 install.command")
+  pcall(hs.menuIcon, true) -- 便签没起来: 还原 HS 锤子, 菜单栏留一个入口
+  hs.alert.show("便签回帖加载失败，请重跑 install.command（Hammerspoon 锤子图标已恢复）")
   print("bianqian load error: " .. tostring(bianqianController))
 end
 {END}

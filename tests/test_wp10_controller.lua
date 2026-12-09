@@ -61,9 +61,13 @@ local function newWebview(rect, prefs, content)
                        "show", "bringToFront", "level" }) do v[n] = rec(n) end
   function v:html(text) self.htmlText = text; return self end
   function v:windowCallback(fn) self.winCallback = fn; return self end
+  function v:frame(f) self.frames = self.frames or {}; table.insert(self.frames, f); return self end
   function v:hswindow() return { focus = function() v.focused = (v.focused or 0) + 1 end } end
   function v:delete() self.deleted = (self.deleted or 0) + 1 end
-  function v:evaluateJavaScript(script, cb) cb("function") end
+  function v:evaluateJavaScript(script, cb)
+    self.scripts = self.scripts or {}; table.insert(self.scripts, script)
+    if cb then cb("function") end
+  end
   table.insert(webviews, v)
   return v
 end
@@ -195,7 +199,7 @@ spit(APPEARANCE, "return " .. ser({ ux5 = { enabled = false }, marker = { mode =
 assert(controller.start())
 local bar = menubars[1]
 assert(bar and bar.icon and bar.icon.kind == "icon" and bar.template == true, "template 图标")
-assert(bar.tooltip == "Annotate" and bar.menuFn, "默认英文")
+assert(bar.tooltip == "Bianqian" and bar.menuFn, "默认英文")
 assert(W.state().selectionTap == nil)
 
 -- ② 菜单现读现建: 状态行 + 清单(可见可点 / 滚出置灰)
@@ -254,6 +258,9 @@ assert(sv.focused == 1)
 local settingsCount = #webviews
 assert(W.openSettings() == "focused" and #webviews == settingsCount and sv.focused == 2, "二开只拉前不新建")
 local sc = lastContent("bianqianSettings")
+-- accent-palette: BOOT 色板带当前外观下的预设透明度(无 hs.host = 浅色)
+assert(sv.htmlText:find('["alpha"]=0.2,["hex"]="#0A84FF"', 1, true), "浅色: 新色 0.20")
+assert(sv.htmlText:find('["alpha"]=0.28,["hex"]="#B85C1E"', 1, true), "焦糖 0.28")
 
 -- 设置 ①② ③: 划拉开关同源; 色板写 marker 并即时生效; 坏值不落盘
 sc.callback({ body = { action = "ux5", on = true } })
@@ -264,6 +271,15 @@ assert(readAppearance().marker.mode == "fill" and readAppearance().ux5.enabled =
 local snapshot = slurp(APPEARANCE)
 sc.callback({ body = { action = "marker", hex = "javascript:alert(1)", alpha = 0.4 } })
 assert(slurp(APPEARANCE) == snapshot, "坏色值不写盘")
+-- accent-palette: 点预设色块 → preset+color 落盘, 手调 alpha 清掉; 未知预设不写盘
+sc.callback({ body = { action = "preset", id = "violet" } })
+assert(readAppearance().marker.preset == "violet" and readAppearance().marker.color == "#7C6CFF")
+assert(readAppearance().marker.alpha == nil and readAppearance().ux5.enabled == true)
+snapshot = slurp(APPEARANCE)
+local alertsBefore = #alerts
+sc.callback({ body = { action = "preset", id = "honey" } })
+assert(slurp(APPEARANCE) == snapshot, "未知预设不写盘")
+assert(#alerts == alertsBefore, "未知预设前置拦下: 不弹写盘失败提示, 坏配置也不会先被备份")
 
 -- 模版: debounce 只记最后一版; 关窗 flush 落盘
 sc.callback({ body = { action = "template", text = "- {quote}" } })
@@ -350,7 +366,7 @@ assert(lastBlockAlert[3] == "清空" and #tasks == before + 1, "中文确认框�
 -- 设置页: 当前语言字典注入, 切语言原地重渲染(同一个窗, 模版先落盘)
 assert(W.openSettings() == "opened")
 local lv = webviews[#webviews]
-assert(lv.calls.windowTitle == "便签回帖 · 设置")
+assert(lv.calls.windowTitle == "便签设置", "中文态改姓")
 assert(lv.htmlText:find("回灌行模版", 1, true) and lv.htmlText:find('"zh"', 1, true))
 local lc = lastContent("bianqianSettings")
 lc.callback({ body = { action = "template", text = "[{i}] {note}" } })
@@ -358,7 +374,7 @@ local viewCount = #webviews
 lc.callback({ body = { action = "language", lang = "en" } })
 assert(#webviews == viewCount, "原地重渲染, 不新开窗")
 assert(readAppearance().language == "en")
-assert(lv.calls.windowTitle == "Annotate Settings")
+assert(lv.calls.windowTitle == "Bianqian Settings", "改姓")
 assert(lv.htmlText:find("Note line template", 1, true), "页面换成英文")
 assert(slurp(TEMPLATE) == "[{i}] {note}\n", "切语言前模版已落盘")
 lc.callback({ body = { action = "close" } })
@@ -388,6 +404,159 @@ assert(alerts[#alerts]:find("Couldn't export diagnostics", 1, true) and #tasks =
 assert(W.openSettings() == "opened")
 assert(controller.stop())
 assert(bar.deleted and W.state().menubar == nil and W.state().settings == nil)
+
+-- accent-palette: 系统深色时重开设置窗, BOOT 色板新色给 0.28
+do
+  if W.state().settings then lastContent("bianqianSettings").callback({ body = { action = "close" } }) end
+  local savedHost = hs.host
+  hs.host = { interfaceStyle = function() return "Dark" end }
+  assert(W.openSettings() == "opened")
+  assert(webviews[#webviews].htmlText:find('["alpha"]=0.28,["hex"]="#0A84FF"', 1, true), "深色: 新色 0.28")
+  lastContent("bianqianSettings").callback({ body = { action = "close" } })
+  hs.host = savedHost
+end
+
+-- 五期·一签一icon(12/10): 便签图标建成才藏锤子; 开关 off 不碰 HS 偏好; stop/建不成即还原
+do
+  local icon = {}
+  hs.menuIcon = function(on) table.insert(icon, on) end
+  local H = controller._testHsIcon()
+  -- 缺省(无 hide_hs_icon 键) = 藏; 便签图标在 → menuIcon(false)
+  spit(APPEARANCE, "return " .. ser({ ux5 = { enabled = false } }))
+  assert(controller.start())
+  assert(#icon == 1 and icon[1] == false and H.hid() == true, "缺省藏锤: " .. ser(icon))
+  -- 菜单: 重载引擎 + 控制台垫底(分隔线后)
+  local m = menubars[#menubars].menuFn()
+  assert(m[#m].title == "Hammerspoon Console…" and m[#m - 1].title == "-", "控制台垫底")
+  assert(menuItem(m, "Reload Engine"), "改名重载引擎")
+  local urls = {}
+  hs.urlevent = { openURL = function(u) table.insert(urls, u) end }
+  menuItem(m, "Full Guide").fn()
+  assert(urls[1] == "https://github.com/mu-studio-co/bianqian", "完整说明链公开库")
+  assert(menuItem(m, "Select text, then ⌘⇧A").disabled, "热键提示灰字")
+  hs.urlevent = nil
+  local opened
+  hs.openConsole = function(front) opened = front end
+  m[#m].fn()
+  assert(opened == true, "控制台带到前台")
+  -- stop 还原锤子(是我们藏的)
+  assert(controller.stop())
+  assert(icon[#icon] == true and H.hid() == false, "stop 还原")
+  -- 便签图标建不成 → 不藏, 且把(可能残留的)藏锤还原
+  icon = {}
+  local savedNew = hs.menubar.new
+  hs.menubar.new = function() return nil end
+  assert(controller.start())
+  assert(#icon == 1 and icon[1] == true and H.hid() == false, "没便签图标绝不藏锤: " .. ser(icon))
+  hs.menubar.new = savedNew
+  assert(controller.stop())
+  assert(#icon == 1, "没藏过 → stop 不再碰")
+  -- 开关 off: start/stop 一概不碰 HS 偏好
+  icon = {}
+  spit(APPEARANCE, "return " .. ser({ hide_hs_icon = false }))
+  assert(controller.start())
+  assert(#icon == 0, "off 不碰: " .. ser(icon))
+  -- 设置窗 BOOT 带开关状态; 设置里打开 → 写盘 + 当场藏
+  assert(W.openSettings() == "opened")
+  assert(webviews[#webviews].htmlText:find('["hideHsIcon"]=false', 1, true), "BOOT off")
+  lastContent("bianqianSettings").callback({ body = { action = "hsIcon", hide = true } })
+  assert(readAppearance().hide_hs_icon == true and icon[#icon] == false and H.hid() == true)
+  -- 再关掉 → 写盘 + 当场还原
+  lastContent("bianqianSettings").callback({ body = { action = "hsIcon", hide = false } })
+  assert(readAppearance().hide_hs_icon == false and icon[#icon] == true and H.hid() == false)
+  assert(readAppearance().ux5 == nil or type(readAppearance().ux5) == "table", "别的键原样")
+  lastContent("bianqianSettings").callback({ body = { action = "close" } })
+  local n = #icon
+  assert(controller.stop())
+  assert(#icon == n, "off 后 stop 不碰")
+  hs.menuIcon, hs.openConsole = nil, nil
+end
+
+-- 用户 12/10: 设置窗可拉大小; 拉得比最小还小 → 夹回最小; 不记尺寸
+do
+  if W.state().settings then lastContent("bianqianSettings").callback({ body = { action = "close" } }) end
+  local before = slurp(APPEARANCE)
+  assert(W.openSettings() == "opened")
+  local sv = webviews[#webviews]
+  local style = table.concat(sv.calls.windowStyle, ",")
+  assert(style:find("resizable", 1, true) and style:find("titled", 1, true) and style:find("closable", 1, true), style)
+  sv.winCallback("frameChange", sv, { x = 10, y = 20, w = 500, h = 600 })
+  assert(sv.frames == nil, "够大不动")
+  sv.winCallback("frameChange", sv, { x = 10, y = 20, w = 200, h = 100 })
+  local fx = sv.frames and sv.frames[#sv.frames]
+  assert(fx and fx.x == 10 and fx.y == 20 and fx.w == 360 and fx.h == 400, "夹回最小")
+  lastContent("bianqianSettings").callback({ body = { action = "close" } })
+  assert(slurp(APPEARANCE) == before, "尺寸不落盘")
+  assert(W.openSettings() == "opened")
+  local again = webviews[#webviews]
+  assert(again.rect.w == 440 and again.rect.h == 800, "重开回默认(mock 屏高 800 按屏夹)")
+  lastContent("bianqianSettings").callback({ body = { action = "close" } })
+end
+
+-- 检查更新(v1.1.0 第六件): 纯主动、超时/关窗晚到作废、地址只认本方、零落盘
+do
+  local gets, opened = {}, {}
+  hs.http = { asyncGet = function(url, headers, cb) table.insert(gets, { url = url, headers = headers, cb = cb }) end }
+  hs.urlevent = { openURL = function(u) table.insert(opened, u) end }
+  hs.json.decode = function(text) local fn = load("return " .. text); return fn and fn() or nil end
+  local U = controller._testUpdate()
+  if W.state().settings then lastContent("bianqianSettings").callback({ body = { action = "close" } }) end
+  assert(#gets == 0, "不点不查(启动/开窗都不查)")
+  local diskBefore = slurp(APPEARANCE)
+  assert(W.openSettings() == "opened")
+  local view = webviews[#webviews]
+  assert(view.htmlText:find('["version"]="1.1.0"', 1, true), "BOOT 带本地版本")
+  assert(#gets == 0, "开设置窗不自查")
+  local send = function(body) lastContent("bianqianSettings").callback({ body = body }) end
+  local function lastScript() return view.scripts and view.scripts[#view.scripts] or "" end
+  -- ① 有新版
+  send({ action = "checkUpdate" })
+  local t1 = timers[#timers]
+  assert(#gets == 1 and gets[1].url == W.panel.RELEASES_API and gets[1].headers["User-Agent"], "异步查 latest, 带 UA")
+  send({ action = "checkUpdate" })
+  assert(#gets == 1, "查询中重复点不重发")
+  gets[1].cb(200, '{ tag_name = "v1.2.0", html_url = "https://github.com/mu-studio-co/bianqian/releases/tag/v1.2.0", body = "secret notes" }')
+  assert(lastScript():find('updateResult', 1, true) and lastScript():find('"newer"', 1, true)
+    and lastScript():find('v1.2.0', 1, true), lastScript())
+  assert(not lastScript():find("secret", 1, true) and not lastScript():find("https://", 1, true), "页面只拿 kind/tag, 不拿正文和地址")
+  assert(not U.busy())
+  assert(t1.stopped, "回包到了: 撤超时计时器")
+  local nS = #view.scripts
+  t1.fn() -- 计时器回调已在队列里(撤不回)也不能再报网络失败
+  assert(#view.scripts == nS, "已交付后的超时回调作废")
+  send({ action = "openRelease", url = "https://evil.example/" })
+  assert(opened[#opened] == "https://github.com/mu-studio-co/bianqian/releases/tag/v1.2.0", "只开本方查到的地址, 不收页面传来的")
+  -- ② 已是最新 / 404 / 限流 / 网络
+  for _, case in ipairs({ { 200, '{ tag_name = "v1.1.0" }', '"latest"' }, { 404, "", '"not-found"' },
+                          { 403, "", '"rate-limited"' }, { 429, "", '"rate-limited"' }, { -1, "", '"network"' },
+                          { 200, "garbage(", '"network"' } }) do
+    send({ action = "checkUpdate" })
+    gets[#gets].cb(case[1], case[2])
+    assert(lastScript():find(case[3], 1, true), case[3] .. " ← " .. tostring(case[1]))
+  end
+  send({ action = "openRelease" })
+  assert(opened[#opened] == W.panel.RELEASES_PAGE, "没查到新版时只开固定发布页")
+  -- ③ 超时: 8s 判网络失败; 晚到回包作废
+  send({ action = "checkUpdate" })
+  local pending = gets[#gets]
+  local n = #view.scripts
+  local timer = timers[#timers]
+  assert(timer.delay == W.panel.UPDATE_TIMEOUT)
+  timer.fn()
+  assert(#view.scripts == n + 1 and lastScript():find('"network"', 1, true), "超时 = 网络失败")
+  pending.cb(200, '{ tag_name = "v9.0.0", html_url = "https://github.com/x" }')
+  assert(#view.scripts == n + 1, "超时后晚到的回包作废")
+  -- ④ 关窗: 结果丢, 晚到作废; 正常回包会撤掉超时计时器
+  send({ action = "checkUpdate" })
+  pending = gets[#gets]
+  local t2 = timers[#timers]
+  send({ action = "close" })
+  assert(not U.busy() and t2.stopped, "关窗即作废并停计时器")
+  pending.cb(200, '{ tag_name = "v9.0.0" }')
+  assert(#view.scripts == n + 1, "关窗后晚到不回写")
+  assert(slurp(APPEARANCE) == diskBefore, "检查更新零落盘")
+  hs.http, hs.urlevent = nil, nil
+end
 
 os.execute("rm -rf '" .. tmp .. "'")
 print("WP10 controller wiring ok")
