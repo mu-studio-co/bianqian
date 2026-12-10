@@ -70,5 +70,17 @@ class InstallerManifestTests(unittest.TestCase):
         self.assertIn("install.command", fail_branch)
 
 
+    def test_running_hammerspoon_is_not_reopened(self):
+        """v1.1.3(12/10): HS 已在跑时 `open -a` = reopen 事件 → HS 自弹 Console → 全屏用户被拽桌面。
+        只许在没跑时 open; 在跑只 reload。"""
+        text = (ROOT / "install.command").read_text(encoding="utf-8")
+        opens = [m.start() for m in re.finditer(r"^\s*open -g -a Hammerspoon", text, re.M)]
+        self.assertEqual(len(opens), 1, "只该有一处 open Hammerspoon")
+        head = text[:opens[0]]
+        guard = head.rindex('if [[ "$HS_WAS_RUNNING" == "0" ]]; then')
+        self.assertNotIn("\nfi", head[guard:], "open 必须在'没在跑'分支里")
+        self.assertIn("pgrep -x Hammerspoon", head[:guard], "先判在不在跑")
+        self.assertIn("hs.reload()", text[opens[0]:], "在跑那条照旧 reload")
+
 if __name__ == "__main__":
     unittest.main()

@@ -434,18 +434,6 @@ assert(utf8.len(excerpt) == 121, "120 字 + …: " .. tostring(utf8.len(excerpt)
 assert(lastTask().args[2] == "commit", "照常落账")
 lastTask():finish({ ok = true, anchor_id = "A7c", session_id = "S" })
 
-do -- 阻塞框自己抛错: 锚照撤, 错照旧往上抛(不吞成"取消")
-  reset()
-  U.addHotkey()
-  local pt = lastTask()
-  runTimers(T + 0.1)
-  textPromptThrows = true
-  pt:finish({ ok = true, quote = "q", session_id = "S" })
-  local okRun, errRun = pcall(runTimers, T + 0.1)
-  assert(not okRun and tostring(errRun):find("native-boom", 1, true), "原生框抛错不被吞: " .. tostring(errRun))
-  assert(spaceAnchorC.deleted, "抛错也撤锚")
-  textPromptThrows = false
-end
 
 -- ⑦e 等的时候 probe 失败且没打字: 不开空框, 只报错(与"窗还没开就失败"同口径)
 reset()
@@ -815,6 +803,39 @@ runTimers(T + 0.2)
 assert(timingCount() == n0 + 1, "双保险只写一行 timing: " .. (timingCount() - n0))
 assert(lastTiming():find('"flow_errors":2', 1, true), "这一行写在出错之前: " .. lastTiming())
 controller._testFlowFault(nil)
+
+-- v1.1.3 原生框(在 timer 里开)自己抛错: 不上抛(上抛 = HS showError → 开 Console + 拉前台 = 磁铁);
+-- 接住计数 + 本机 log, 按取消收尾恰一行; 锚照撤
+do
+  reset()
+  webviewMode = "nil"
+  controller._testFlowFault(nil, nil, errLog)
+  U.addHotkey()
+  local pt = lastTask()
+  runTimers(T + 0.1)
+  textPromptThrows = true
+  local n1 = timingCount()
+  local e1 = 3 -- 10e c) 的错落在那行 timing 之后: 计数此时已是 3
+  pt:finish({ ok = true, quote = "q", session_id = "S" })
+  local okRun, errRun = pcall(runTimers, T + 0.3)
+  assert(okRun, "原生框抛错不许上抛: " .. tostring(errRun))
+  assert(spaceAnchorC.deleted, "抛错也撤锚")
+  assert(timingCount() == n1 + 1 and tonumber(lastTiming():match('"flow_errors":(%d+)')) == e1 + 1, "计数不失忆: " .. lastTiming())
+  assert(not lastTiming():find("native-boom", 1, true), "详文不进 timing")
+  assert(io.open(errLog):read("a"):find("native-boom", 1, true), "详文留本机 log")
+  textPromptThrows = false
+  webviewMode = "ok"
+end
+
+-- v1.1.3 定时回调统一安全网: 抛错不上抛(不落 HS showError), 详文进本机 log, 其余定时器照跑
+do
+  local ran = false
+  controller._testAfter(0.01, function() error("timer-boom") end)
+  controller._testAfter(0.02, function() ran = true end)
+  local okRun, errRun = pcall(runTimers, T + 0.1)
+  assert(okRun and ran, "定时回调抛错被接住, 后面的照跑: " .. tostring(errRun))
+  assert(io.open(errLog):read("a"):find("timer-boom", 1, true), "详文留本机 log")
+end
 
 -- 10e 验收线①: refresh 撞忙碌 iTerm(模拟同步 1.5s) → 窗口期 stall≈0, 不落在 ready
 reset()

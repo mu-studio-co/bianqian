@@ -485,6 +485,33 @@ do
   hs.menuIcon, hs.openConsole = nil, nil
 end
 
+-- v1.1.3 Console 消磁: start 给 Console 加 canJoinAllSpaces|fullScreenAuxiliary(数值), 原值存 settings;
+-- reload(不走 stop)后再 start 不把"已改值"当原值; stop 原样还; 无 hs.console 不炸
+do
+  local cur, sets, store = 32, {}, {}
+  hs.console = { behavior = function(v)
+    if v == nil then return cur end
+    if math.type(v) ~= "integer" then error("ERROR: incorrect type '" .. type(v) .. "' for argument 1 (expected number)") end
+    cur = v; table.insert(sets, v)
+  end }
+  hs.settings = { get = function(k) return store[k] end, set = function(k, v) store[k] = v end }
+  local C = controller._testConsole()
+  assert(controller.start())
+  assert(cur == (32 | 1 | 256) and #sets == 1, "start 消磁且保留原有位: " .. tostring(cur))
+  assert(store[C.key] == 32, "原值入 settings")
+  -- 模拟 hs.reload(): Lua 态重建不走 stop, Console 窗带着已改值存活
+  assert(C.demagnetize() == (32 | 1 | 256) and #sets == 1, "已是目标值不重设")
+  assert(store[C.key] == 32, "reload 后原值不被已改值覆盖")
+  assert(controller.stop())
+  assert(cur == 32 and store[C.key] == nil, "stop 原样还 + 清账: " .. tostring(cur))
+  assert(C.restore() == nil and #sets == 2, "没改过 → 不再碰")
+  hs.console = nil
+  assert(C.demagnetize() == nil, "无 hs.console: 不碰不炸")
+  assert(controller.start(), "无 hs.console 照常起")
+  assert(controller.stop())
+  hs.console, hs.settings = nil, nil
+end
+
 -- 用户 12/10: 设置窗可拉大小; 拉得比最小还小 → 夹回最小; 不记尺寸
 do
   if W.state().settings then lastContent("bianqianSettings").callback({ body = { action = "close" } }) end
@@ -521,7 +548,7 @@ do
   local diskBefore = slurp(APPEARANCE)
   assert(W.openSettings() == "opened")
   local view = webviews[#webviews]
-  assert(view.htmlText:find('["version"]="1.1.2"', 1, true), "BOOT 带本地版本")
+  assert(view.htmlText:find('["version"]="1.1.3"', 1, true), "BOOT 带本地版本")
   assert(#gets == 0, "开设置窗不自查")
   local send = function(body) lastContent("bianqianSettings").callback({ body = body }) end
   local function lastScript() return view.scripts and view.scripts[#view.scripts] or "" end

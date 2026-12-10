@@ -641,7 +641,7 @@ local function whenDialogHostFocused(callback)
     state.dialogFocusTimer = nil
     local front = hs.application.frontmostApplication()
     if front and front:bundleID() == HAMMERSPOON_BUNDLE_ID then
-      state.dialogFocusTimer = hs.timer.doAfter(0.04, function()
+      state.dialogFocusTimer = K.after(0.04, function()
         state.dialogFocusTimer = nil
         callback(true, attempts)
       end)
@@ -650,10 +650,10 @@ local function whenDialogHostFocused(callback)
     attempts = attempts + 1
     if attempts >= maxAttempts then callback(false, attempts); return end
     app:activate(false)
-    state.dialogFocusTimer = hs.timer.doAfter(0.04, poll)
+    state.dialogFocusTimer = K.after(0.04, poll)
   end
   app:activate(false)
-  state.dialogFocusTimer = hs.timer.doAfter(0.04, poll)
+  state.dialogFocusTimer = K.after(0.04, poll)
 end
 
 local function recordDialogFocus(confirmed, attempts)
@@ -704,7 +704,7 @@ local function runBridge(arguments, callback)
   if not state.activeTask then notify(T("bridge.start_failed")); return false end
   local started = state.activeTask:start()
   if started then
-    state.taskTimeout = hs.timer.doAfter(60, function()
+    state.taskTimeout = K.after(60, function()
       if state.activeTask and state.activeTask:isRunning() then
         state.taskTimedOut = true
         state.activeTask:terminate()
@@ -759,7 +759,7 @@ startDaemon = function()
       local wait = state.daemonBackoff
       state.daemonBackoff = math.min(wait * 2, K.DAEMON_BACKOFF_MAX)
       if state.daemonRestartTimer then state.daemonRestartTimer:stop() end
-      state.daemonRestartTimer = hs.timer.doAfter(wait, function()
+      state.daemonRestartTimer = K.after(wait, function()
         state.daemonRestartTimer = nil
         startDaemon()
       end)
@@ -806,7 +806,7 @@ local function daemonRequest(request, timeout, cb, onLost)
   local okJson, line = pcall(hs.json.encode, request)
   if not okJson or type(line) ~= "string" then return false end
   local entry = { cb = cb, onLost = onLost }
-  entry.timer = hs.timer.doAfter(timeout, function()
+  entry.timer = K.after(timeout, function()
     if d.pending[id] ~= entry then return end
     d.pending[id] = nil
     onLost("timeout")
@@ -1153,6 +1153,17 @@ function K.flowErrorLog(err)
   end)
   pcall(function() print("[bianqian] flow error: " .. tostring(err)) end)
 end
+-- v1.1.3: 定时回调里没接住的错会落进 HS 自带 hs.showError(→ hs.focus + 开 Console = Space 磁铁)。
+-- 全部定时回调统一走 K.after: 接住、计数(flow_errors)、详文只落本机 log, 静音不失忆。
+function K.after(delay, fn)
+  return hs.timer.doAfter(delay, function(...)
+    local ok, err = xpcall(fn, debug.traceback, ...)
+    if not ok then
+      state.flowErrors = (state.flowErrors or 0) + 1
+      K.flowErrorLog(err)
+    end
+  end)
+end
 function K.frontKind(bundle)
   if bundle == nil then
     local ok, app = pcall(function() return hs.application.frontmostApplication() end)
@@ -1203,7 +1214,7 @@ local function scheduleRefresh()
   if state.refreshHold then state.refreshOwed = true; return end
   if state.refreshTimer then return end
   local wait = math.max(0, (state.lastRefreshAt or 0) + K.REFRESH_MIN_GAP - clockNow())
-  state.refreshTimer = hs.timer.doAfter(wait, function()
+  state.refreshTimer = K.after(wait, function()
     state.refreshTimer = nil
     local t0 = clockNow()
     state.lastRefreshAt = t0
@@ -1229,7 +1240,7 @@ end
 -- (refresh_max_ms=2 即窗口期里跑了一次 refresh)。窗开着 = 她在写, 合法;
 -- 保险丝只认"没有输入窗的悬空 hold", 窗在就重装, 不计数。
 function K.armHoldFuse()
-  state.refreshHoldFuse = hs.timer.doAfter(K.REFRESH_HOLD_FUSE, function()
+  state.refreshHoldFuse = K.after(K.REFRESH_HOLD_FUSE, function()
     state.refreshHoldFuse = nil
     if not state.refreshHold then return end
     if state.notePrompt then K.armHoldFuse(); return end
@@ -1275,7 +1286,7 @@ local function ensureTracker(sessionId, anchors)
     -- Recover from an iTerm API reconnect without spinning. Empty-ledger
     -- exits are harmless: refresh sees zero anchors and leaves it stopped.
     if state.running then
-      hs.timer.doAfter(1.0, function()
+      K.after(1.0, function()
         if state.running and generation == state.trackerGeneration then
           scheduleRefresh()
         end
@@ -1455,7 +1466,7 @@ function K.pinReveal(anchorId, on)
     return
   end
   if state.pinHot ~= anchorId then return end
-  K.pinGraceTimer = hs.timer.doAfter(K.PIN_GRACE, function()
+  K.pinGraceTimer = K.after(K.PIN_GRACE, function()
     K.pinGraceTimer = nil
     if state.pinHot ~= anchorId then return end
     state.pinHot = nil
@@ -1909,7 +1920,7 @@ function K.deleteClick(anchorId, sessionId, card)
     local deadline = clockNow() + K.DELETE_CONFIRM_SECONDS
     state.deleteArmed[anchorId] = deadline
     K.paintDelete(card, true)
-    hs.timer.doAfter(K.DELETE_CONFIRM_SECONDS, function()
+    K.after(K.DELETE_CONFIRM_SECONDS, function()
       if state.deleteArmed[anchorId] ~= deadline then return end
       state.deleteArmed[anchorId] = nil
       K.paintDelete(state.noteCanvases[anchorId], false)
@@ -2452,7 +2463,7 @@ local function handleScroll(event)
   if state.vpCapped then stats.vp_cap_hits = stats.vp_cap_hits + 1 end
   savePredictStats()
   if state.predictTimer then state.predictTimer:stop() end
-  state.predictTimer = hs.timer.doAfter(K.PREDICT_TIMEOUT, predictTimeout)
+  state.predictTimer = K.after(K.PREDICT_TIMEOUT, predictTimeout)
 end
 
 -- 被动监听: 只读, 永远放行(return false), 与 UX#5 划拉 tap 分开
@@ -2524,7 +2535,7 @@ function M.refresh()
       -- 10e-fuse 旁证(用户 12:01-12:02 五条 refresh 清屏, front=iterm/HS): 输入窗刚关、
       -- 前台还在过户, focusedWindow 暂时为空。缓一拍再看, 不先清屏(免闪)。
       state.focusSettleTries = (state.focusSettleTries or 0) + 1
-      hs.timer.doAfter(K.FOCUS_SETTLE, scheduleRefresh)
+      K.after(K.FOCUS_SETTLE, scheduleRefresh)
       return false
     else
       state.focusSettleTries = 0
@@ -2549,7 +2560,7 @@ local function restoreOriginAndRefresh(origin)
   origin:focus()
   setHotkeysEnabled(true)
   -- Draw once from the known origin even if macOS posts the focus event late.
-  hs.timer.doAfter(0.08, function()
+  K.after(0.08, function()
     local stateData = readJson(STATE_PATH)
     local allAnchors = readJson(ANCHORS_PATH) or {}
     if stateData and stateData.grid and stateData.session_id and validITermWindow(origin) then
@@ -2561,7 +2572,7 @@ local function restoreOriginAndRefresh(origin)
   end)
   -- Keep the guard through the delayed focus/redraw callbacks, then return to
   -- normal "hide when switching apps" behavior.
-  hs.timer.doAfter(0.35, function() state.dialogGuard = false end)
+  K.after(0.35, function() state.dialogGuard = false end)
 end
 
 -- ===== UX#6 输入框跟随选区 (2026-11-30, 用户点单 / 评审立项 A 案 / 实装) =====
@@ -2833,7 +2844,7 @@ function K.spaceDriftWatch(view, last)
   if not okId or not id then return end
   local before = K.spaceKey(id)
   if not before then return end
-  hs.timer.doAfter(K.SPACE_DRIFT_CHECK, function()
+  K.after(K.SPACE_DRIFT_CHECK, function()
     local after = K.spaceKey(id)
     if after then last.space_moved = (after ~= before) and 1 or 0 end
   end)
@@ -2937,7 +2948,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       -- probe 还在路上: 短等它回来再开(阻塞框开了就改不了摘录), 封顶 K.NATIVE_QUOTE_WAIT
       if gate and gate.status and gate.status() == "pending" and waited < K.NATIVE_QUOTE_WAIT then
         waited = waited + K.NATIVE_QUOTE_POLL
-        hs.timer.doAfter(K.NATIVE_QUOTE_POLL, openNative)
+        K.after(K.NATIVE_QUOTE_POLL, openNative)
         return
       end
       -- 等的时候选区没了且她没打字: 跟旧版一样只报错, 不开空框
@@ -2950,7 +2961,13 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       K.spaceAnchorShow()
       local okNative, button, note = pcall(nativeNotePrompt, live or quote, prefill)
       K.spaceAnchorDrop()
-      if not okNative then error(button, 0) end
+      if not okNative then
+        -- v1.1.3: 这里跑在 timer 里, 上抛会落进 HS 的 hs.showError(→ hs.focus + 开 Console = 磁铁)。
+        -- 接住: 计数 + 本机 log(10e 护甲口径), 按取消收尾。
+        state.flowErrors = (state.flowErrors or 0) + 1
+        K.flowErrorLog(button)
+        return finish(BUTTON_CANCEL, "")
+      end
       finish(button, note)
     end
     openNative()
@@ -3082,9 +3099,9 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
     if finished or readySeen or not view or kicks >= 60 then return end
     kicks = kicks + 1
     pcall(function() view:evaluateJavaScript("0") end)
-    kickTimer = hs.timer.doAfter(0.05, kick)
+    kickTimer = K.after(0.05, kick)
   end
-  kickTimer = hs.timer.doAfter(0.05, kick)
+  kickTimer = K.after(0.05, kick)
   -- 健康检查: 页面脚本没跑起来(按键判定缺失)= 无 Enter/Esc 的死窗。
   -- 三期: 首检(0.4s)不过先宽限一次 0.6s——期间画占位胶囊(不让人盯着透明空窗), 键击照常缓冲;
   -- 页面一活(二检过 / ready 到)占位即撤; 二检仍不过才换原生框(带 HS 图标, 换不掉)。
@@ -3097,7 +3114,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
         if stage == 1 then
           if gate and gate.onGrace then gate.onGrace() end
           K.showPromptPlaceholder(frame)
-          hs.timer.doAfter(K.HEALTH_GRACE, function() check(2) end)
+          K.after(K.HEALTH_GRACE, function() check(2) end)
           return
         end
         K.dropPromptPlaceholder()
@@ -3111,7 +3128,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       end)
     end)
   end
-  hs.timer.doAfter(K.HEALTH_FIRST, function() check(1) end)
+  K.after(K.HEALTH_FIRST, function() check(1) end)
   return "webview"
 end
 
@@ -3234,7 +3251,7 @@ local function startKeyBuffer(onEsc, onFuse)
   buf.tap:start()
   buf.enabled = true
   pcall(function() if buf.tap.isEnabled then buf.enabled = buf.tap:isEnabled() == true end end)
-  buf.fuse = hs.timer.doAfter(K.KEYBUF_FUSE, function()
+  buf.fuse = K.after(K.KEYBUF_FUSE, function()
     if state.keyBuffer == buf then onFuse(stopKeyBuffer()) end
   end)
   state.keyBuffer = buf
@@ -3384,9 +3401,9 @@ local function addHotkey()
     local gap = t - hb.last
     if gap > (timing.stall or 0) then timing.stall, timing.stall_phase = gap, hb.phase end
     hb.last = t
-    hb.timer = hs.timer.doAfter(0.02, beat)
+    hb.timer = K.after(0.02, beat)
   end
-  hb.timer = hs.timer.doAfter(0.02, beat)
+  hb.timer = K.after(0.02, beat)
   local function stopHeartbeat()
     if not hb.on then return end
     beat() -- 把最后一段停顿也算进去
@@ -3867,7 +3884,7 @@ function K.ux15GiveBack(late)
   local ok, now = pcall(hs.pasteboard.changeCount)
   if not ok or now == nil then return K.ux15Count("clip-unavailable") end
   if now == snap.count then
-    if not late then hs.timer.doAfter(0.25, function() K.ux15GiveBack(true) end) end
+    if not late then K.after(0.25, function() K.ux15GiveBack(true) end) end
     return late and K.ux15Count("clip-not-copied") or nil
   end
   d.clip = nil -- 快照只用一次; UX#12 建签路径不会再拿它
@@ -3942,7 +3959,7 @@ local function armSelectionConfirm(window, before, point, pasteboardCount)
     windowId = window:id(),
     deadline = hs.timer.secondsSinceEpoch() + SELECTION_CONFIRM_SECONDS,
   }
-  state.selectionConfirmTimer = hs.timer.doAfter(
+  state.selectionConfirmTimer = K.after(
     SELECTION_CONFIRM_SECONDS, function()
       recordUx5("confirm-cancelled", "timeout")
       cancelSelectionConfirm()
@@ -3952,7 +3969,7 @@ local function armSelectionConfirm(window, before, point, pasteboardCount)
   local clip = state.lastDragRect and state.lastDragRect.clip
   if clip then
     clip.after = currentPasteboardCount()
-    hs.timer.doAfter(0.25, function()
+    K.after(0.25, function()
       -- 自动复制晚到: 只认"恰好多出一次"; 再往后的变化都算她自己的
       local count = currentPasteboardCount()
       if clip.after == clip.count and count == clip.count + 1 then clip.after = count end
@@ -3982,7 +3999,7 @@ local function verifyDraggedSelection(
     if attempt >= 6 and validITermWindow(window) then K.ux15Try(window, pasteboardCount) end
     return
   end
-  hs.timer.doAfter(0.04, function()
+  K.after(0.04, function()
     verifyDraggedSelection(
       window, before, point, pasteboardCount, attempt + 1
     )
@@ -4159,7 +4176,7 @@ local function handleSelectionMouseEvent(event, eventType)
       clip = gesture.clip,
     }
     recordUx5("verify-wait", nil)
-    hs.timer.doAfter(0.06, function()
+    K.after(0.06, function()
       if validITermWindow(gesture.window) then
         verifyDraggedSelection(
           gesture.window, gesture.before, point, gesture.pasteboardCount, 1
@@ -4205,7 +4222,7 @@ local function handleSelectionKeyEvent(event, eventType)
     recordUx5("enter-confirmed", tostring(keyCode))
     cancelSelectionConfirm()
     state.suppressedConfirmKey = keyCode
-    hs.timer.doAfter(0, function()
+    K.after(0, function()
       if state.ux5TriggerAdd then state.ux5TriggerAdd() else addHotkey() end
     end)
     return true
@@ -4336,7 +4353,7 @@ end
 local function scheduleStartupFocusRetries()
   state.startupFocusTimers = {}
   for _, delay in ipairs({ 0.5, 1.5 }) do
-    local timer = hs.timer.doAfter(delay, function()
+    local timer = K.after(delay, function()
       -- A callback from a controller instance that has since been stopped or
       -- reloaded must never resurrect its hotkeys.
       if state.running then retryStartupFocus() end
@@ -4380,6 +4397,37 @@ end
 -- 五期·一签一icon(12/10): 便签图标建成才藏锤子, 菜单栏永远留一个入口。
 -- hs.menuIcon 写 HS 自己的偏好(持久): 开关 off 时一概不碰, 尊重用户在 HS 里的选择;
 -- 便签图标没起来/stop() 时, 只要是我们藏的就还原。
+-- v1.1.3 Console 消磁: Console 开着、又在别的 Space 时, HS 一被拉前台 macOS 就把桌面拽过去。
+-- 给 Console 窗加 canJoinAllSpaces|fullScreenAuxiliary(开着就在眼前, 不再拽桌面)。
+-- 守恒: 原值存 hs.settings(Console 窗跨 reload 存活, Lua 态不存活), stop() 原样还。
+K.CONSOLE_BEHAVIOR = { "canJoinAllSpaces", "fullScreenAuxiliary" }
+K.CONSOLE_ORIG_KEY = "bianqian.consoleBehaviorOrig"
+function K.consoleSettings()
+  if hs.settings and hs.settings.get and hs.settings.set then return hs.settings end
+  K.consoleMem = K.consoleMem or {}
+  return { get = function(k) return K.consoleMem[k] end, set = function(k, v) K.consoleMem[k] = v end }
+end
+function K.consoleDemagnetize()
+  local c = hs.console
+  if not (c and c.behavior) then return nil end
+  local cur = math.tointeger(c.behavior())
+  if not cur then return nil end
+  local store = K.consoleSettings()
+  local orig = math.tointeger(store.get(K.CONSOLE_ORIG_KEY))
+  if not orig then orig = cur; store.set(K.CONSOLE_ORIG_KEY, orig) end
+  local want = orig | K.behaviorMask(K.CONSOLE_BEHAVIOR)
+  if cur ~= want then c.behavior(want) end
+  return want
+end
+function K.consoleRestore()
+  local c = hs.console
+  local store = K.consoleSettings()
+  local orig = math.tointeger(store.get(K.CONSOLE_ORIG_KEY))
+  if orig and c and c.behavior then c.behavior(orig) end
+  store.set(K.CONSOLE_ORIG_KEY, nil)
+  return orig
+end
+
 function K.applyHsIcon()
   if not hs.menuIcon or not Panel then return nil end
   if not Panel.hideHsIcon(readJson(APPEARANCE_PATH)) then return nil end
@@ -4446,7 +4494,7 @@ end
 local function queueTemplate(text)
   state.pendingTemplate = tostring(text or "")
   if state.templateTimer then state.templateTimer:stop() end
-  state.templateTimer = hs.timer.doAfter(Panel.TEMPLATE_DEBOUNCE, flushTemplate)
+  state.templateTimer = K.after(Panel.TEMPLATE_DEBOUNCE, flushTemplate)
 end
 
 local function setLanguage(language)
@@ -4508,7 +4556,7 @@ function K.checkUpdate()
   if not (hs.http and hs.http.asyncGet) then K.deliverUpdate({ kind = "network" }); return false end
   local token = {}
   K.updateToken = token
-  K.updateTimer = hs.timer.doAfter(Panel.UPDATE_TIMEOUT, function()
+  K.updateTimer = K.after(Panel.UPDATE_TIMEOUT, function()
     if K.updateToken == token then K.deliverUpdate({ kind = "network" }) end
   end)
   local headers = { ["Accept"] = "application/vnd.github+json", ["User-Agent"] = "Bianqian-update-check" }
@@ -4701,7 +4749,7 @@ function M.start()
   state.windowFilter:subscribe(hs.window.filter.windowUnfocused, function()
     -- Give macOS time to report which app received focus. The Hammerspoon
     -- text prompt is an intentional exception: keep existing overlays drawn.
-    hs.timer.doAfter(0.05, function()
+    K.after(0.05, function()
       local app = hs.application.frontmostApplication()
       applyUnfocus(app and app:bundleID() or nil)
     end)
@@ -4724,6 +4772,7 @@ function M.start()
     state.menubar = ok and bar or nil
   end
   pcall(K.applyHsIcon)
+  pcall(K.consoleDemagnetize)
   return true
 end
 
@@ -4750,6 +4799,7 @@ function M.stop()
   flushTemplate()
   if state.menubar then pcall(function() state.menubar:delete() end); state.menubar = nil end
   pcall(K.restoreHsIcon)
+  pcall(K.consoleRestore)
   state.lastDragRect = nil
   if state.watcher then state.watcher:stop(); state.watcher = nil end
   if state.windowFilter then state.windowFilter:unsubscribeAll(); state.windowFilter = nil end
@@ -5034,6 +5084,11 @@ end
 function M._testUpdate()
   return { check = K.checkUpdate, open = K.openRelease,
            busy = function() return K.updateToken ~= nil end, url = function() return K.updateUrl end }
+end
+
+function M._testAfter(delay, fn) return K.after(delay, fn) end
+function M._testConsole()
+  return { demagnetize = K.consoleDemagnetize, restore = K.consoleRestore, key = K.CONSOLE_ORIG_KEY }
 end
 
 function M._testHsIcon()

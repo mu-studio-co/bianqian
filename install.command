@@ -191,8 +191,13 @@ fi
 if has_hammerspoon && [[ "${BIANQIAN_SKIP_LIVE_CHECKS:-0}" != "1" ]]; then
   HS_WAS_RUNNING=0
   pgrep -x Hammerspoon >/dev/null 2>&1 && HS_WAS_RUNNING=1
-  open -g -a Hammerspoon >/dev/null 2>&1 || true
-  sleep 2
+  # v1.1.3: only launch when it isn't running. `open -a` on a running app sends
+  # a reopen event, and Hammerspoon answers it by showing its Console window,
+  # which then drags full-screen users to the Console's Space. Running → reload only.
+  if [[ "$HS_WAS_RUNNING" == "0" ]]; then
+    open -g -a Hammerspoon >/dev/null 2>&1 || true
+    sleep 2
+  fi
   HS_CLI="$(find_hs_cli || true)"
   if [[ "$HS_WAS_RUNNING" == "1" && -n "$HS_CLI" ]]; then
     # hs.reload() invalidates the IPC reply port, so its command may exit
