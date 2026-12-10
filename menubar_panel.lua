@@ -34,7 +34,7 @@ end
 
 -- 检查更新(v1.1.0 第六件, 用户 定调: 纯主动, 零角标零自查零落盘)。
 -- 版本号只住这里; 发版脚本守门: --tag vX.Y.Z 必须等于本常量, 否则中止。
-P.VERSION = "1.1.0"
+P.VERSION = "1.1.1"
 P.RELEASES_API = "https://api.github.com/repos/mu-studio-co/bianqian/releases/latest"
 P.RELEASES_PAGE = "https://github.com/mu-studio-co/bianqian/releases"
 P.GUIDE_URL = "https://github.com/mu-studio-co/bianqian"
@@ -504,6 +504,8 @@ function P.openSettings(ctx)
       { developerExtrasEnabled = false }, content)
     if not view then error("webview-new-nil") end
     view:windowStyle({ "titled", "closable", "resizable" })
+    -- v1.1.1: 全屏 iTerm 时从菜单栏开设置, 窗在当前 Space 弹(不拽桌面)
+    if view.behavior then view:behavior({ "canJoinAllSpaces", "fullScreenAuxiliary" }) end
     view:shadow(true)
     view:windowTitle(ctx.title or "Bianqian Settings")
     view:allowTextEntry(true)

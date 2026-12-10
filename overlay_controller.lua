@@ -574,6 +574,39 @@ local function validITermWindow(window)
   return app ~= nil and app:bundleID() == ITERM_BUNDLE_ID
 end
 
+-- v1.1.1 Space 滑屏案: 我们所有窗口都登记"跟到每个 Space, 含全屏 Space"。
+-- level 一律不动(floating/overlay 红线, 低于输入法候选窗)。
+K.SPACE_BEHAVIOR = { "canJoinAllSpaces", "fullScreenAuxiliary" }
+K.SPACE_BEHAVIOR_PINNED = { "canJoinAllSpaces", "stationary", "fullScreenAuxiliary" } -- 贴字的高亮/卡
+
+-- 先有窗、再前台化: HS 被 activate 的那一刻若当前 Space 没有它的窗, macOS(默认"切到有该应用
+-- 窗口的空间")会把桌面拽去 HS 别处的窗(Console 等)。所以任何会把 HS 拉到前台的动作
+-- (输入窗前的 activate 轮询、清空确认的 blockAlert)之前, 先在当前 Space 立一扇几乎透明的
+-- 1pt 锚窗; 动作结束即撤。不改原有时序/计时口径。
+function K.spaceAnchorShow()
+  if K.spaceAnchor or not (hs.canvas and hs.canvas.new) then return K.spaceAnchor end
+  -- 不碰 AX(UX#10e: probe 在途不许对 iTerm 做 AX): mainScreen = 键盘焦点所在屏(即 iTerm 那块)
+  local f = nil
+  pcall(function() local scr = hs.screen.mainScreen(); f = scr and scr:frame() or nil end)
+  f = f or { x = 0, y = 0 }
+  pcall(function()
+    local levels = hs.canvas.windowLevels or {}
+    K.spaceAnchor = hs.canvas.new({ x = f.x, y = f.y, w = 1, h = 1 })
+      :level(levels.floating or 3)
+      :behavior(K.SPACE_BEHAVIOR)
+      :appendElements({ type = "rectangle", action = "fill", fillColor = { white = 0, alpha = 0.01 } })
+      :clickActivating(false)
+      :show()
+  end)
+  return K.spaceAnchor
+end
+
+function K.spaceAnchorDrop()
+  local c = K.spaceAnchor
+  K.spaceAnchor = nil
+  if c then pcall(function() c:delete() end) end
+end
+
 -- hs.dialog.textPrompt marks its NSTextField as initial responder, but it must
 -- not run until Hammerspoon has actually become frontmost. app:activate() is
 -- asynchronous on some managed Macs, so poll the observed frontmost bundle
@@ -584,6 +617,13 @@ local function whenDialogHostFocused(callback)
   local app = hs.application.get(HAMMERSPOON_BUNDLE_ID)
       or hs.application.get("Hammerspoon")
   if not app then callback(false, 0); return end
+  K.spaceAnchorShow() -- 先有窗、再 activate(见 K.spaceAnchorShow)
+  local inner = callback
+  callback = function(...)
+    local ok, err = pcall(inner, ...)
+    K.spaceAnchorDrop() -- 输入窗已在当前 Space 立住 / 原生框已关: 锚撤
+    if not ok then error(err, 0) end
+  end
   local attempts, maxAttempts = 0, 15 -- 15 × 40ms = 600ms maximum wait
   local function poll()
     state.dialogFocusTimer = nil
@@ -1492,7 +1532,7 @@ local function createHighlightCanvases(anchor, items)
   for _, item in ipairs(items) do
     local canvas = hs.canvas.new(item.rect)
       :level(hs.canvas.windowLevels.overlay)
-      :behavior({ "canJoinAllSpaces", "stationary" })
+      :behavior(K.SPACE_BEHAVIOR_PINNED)
       :appendElements(table.unpack(item.elements))
       :mouseCallback(function(c, message)
         if message == "mouseDown" then K.noteOwnClick(); toggleAnchor(anchor.id)
@@ -1731,7 +1771,7 @@ function K.cardEnsure()
     if v.transparent then v:transparent(true) end
     v:shadow(false)
     if v.deleteOnClose then v:deleteOnClose(false) end
-    if v.behavior then pcall(function() v:behavior({ "canJoinAllSpaces", "stationary" }) end) end
+    if v.behavior then pcall(function() v:behavior(K.SPACE_BEHAVIOR_PINNED) end) end
     v:level(hs.canvas.windowLevels.overlay)
     return v
   end)
@@ -1933,7 +1973,7 @@ local function makeNoteCanvas(anchor, sessionId, windowFrame, geometry, tracking
   local canvas
   canvas = hs.canvas.new({ x = x, y = y, w = width, h = height })
     :level(hs.canvas.windowLevels.overlay)
-    :behavior({ "canJoinAllSpaces", "stationary" })
+    :behavior(K.SPACE_BEHAVIOR_PINNED)
     :appendElements(table.unpack(elements))
     :mouseCallback(function(_, message, id)
       if message == "mouseEnter" or message == "mouseExit" then
@@ -2763,6 +2803,30 @@ setTimeout(function(){ tryReady(0); }, 0);
 end
 
 -- 三期尸检材料: 退了原生框就记载体 + 原因(只留枚举头, 不带错误正文)
+-- v1.1.1 真机回归哨: 输入窗 show 后 K.SPACE_DRIFT_CHECK 秒内所属 Space 变了没(系统改派 = 滑屏前兆)。
+-- 只记 0/1 进 prompt_timing.space_moved; hs.spaces 不可用/取不到窗就不记。
+K.SPACE_DRIFT_CHECK = 0.2
+function K.spaceKey(id)
+  local ok, list = pcall(hs.spaces.windowSpaces, id)
+  if not ok or type(list) ~= "table" then return nil end
+  local ids = {}
+  for _, v in ipairs(list) do ids[#ids + 1] = tostring(v) end
+  table.sort(ids)
+  return table.concat(ids, ",")
+end
+
+function K.spaceDriftWatch(view, last)
+  if not (hs.spaces and hs.spaces.windowSpaces and view and last) then return end
+  local okId, id = pcall(function() local w = view:hswindow(); return w and w:id() end)
+  if not okId or not id then return end
+  local before = K.spaceKey(id)
+  if not before then return end
+  hs.timer.doAfter(K.SPACE_DRIFT_CHECK, function()
+    local after = K.spaceKey(id)
+    if after then last.space_moved = (after ~= before) and 1 or 0 end
+  end)
+end
+
 function K.noteFallback(timing)
   local last = state.ux6Last or {}
   if last.carrier ~= "textPrompt" then return end
@@ -2779,6 +2843,7 @@ function K.showPromptPlaceholder(f)
     local levels = hs.canvas.windowLevels or {}
     K.promptPlaceholder = hs.canvas.new({ x = f.x, y = f.y, w = f.w, h = f.h })
       :level(levels.floating or 3)
+      :behavior(K.SPACE_BEHAVIOR)
       :appendElements({
         type = "rectangle", id = "ph-body", action = "strokeAndFill",
         roundedRectRadii = { xRadius = f.h / 2, yRadius = f.h / 2 },
@@ -2930,6 +2995,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
     )
     if not view then error("webview-new-nil") end
     view:windowStyle({ "borderless" })
+    if view.behavior then view:behavior(K.SPACE_BEHAVIOR) end -- v1.1.1: 全屏 Space 里也原地开
     view:allowTextEntry(true)
     -- glass-ui: 窗体透明, 阴影交给 CSS(系统阴影会描出整块矩形窗)
     if view.transparent then view:transparent(true) end
@@ -2990,6 +3056,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
   end
   scheduleRefresh() -- 流程挂起期间只记欠账
   state.ux6Last = { carrier = "webview", placement = frame.placement }
+  K.spaceDriftWatch(view, state.ux6Last)
   -- 10c 戳醒: 窗弹在 HS 激活过程中时, WebKit 可能一直不出帧(白窗), 直到有人
   -- evaluateJavaScript 才活过来(用户数据: ready≈probe 回来那次 setQuote)。
   -- ready 之前每 50ms 戳一次, 拿到 ready / 关窗 / 满 3s 即停。
@@ -3068,7 +3135,8 @@ local function promptTimingWrite(t)
     (tostring(t.probe_via or "none"):gsub("[^%w_-]", "")),
     (tostring(t.clip or "none"):gsub("[^%w_-]", "")), table.concat(extras)
       .. (t.placement and string.format(',"placement":"%s"', (tostring(t.placement):gsub("[^%w_-]", ""))) or "")
-      .. (t.fallback_reason and string.format(',"fallback_reason":"%s"', (tostring(t.fallback_reason):gsub("[^%w_-]", ""))) or ""))
+      .. (t.fallback_reason and string.format(',"fallback_reason":"%s"', (tostring(t.fallback_reason):gsub("[^%w_-]", ""))) or "")
+      .. (tonumber(t.space_moved) and string.format(',"space_moved":%d', tonumber(t.space_moved)) or ""))
   pcall(function()
     local f = io.open(K.PROMPT_TIMING_PATH, "a")
     if not f then return end
@@ -3590,6 +3658,7 @@ local function addHotkey()
     local carrier = showNotePrompt(quote, anchorRect, origin, guard("done", function(button, note, reason)
       if flow.done then return end
       K.noteFallback(timing) -- 健康检查退原生发生在开窗之后(异步), 收尾时再认一次
+      timing.space_moved = (state.ux6Last or {}).space_moved -- v1.1.1 滑屏回归哨(0/1)
       noteBufferStats(stopKeyBuffer())
       noteBufferStats()
       flushStore() -- 窗已关: 推迟的副作用此刻补上(落账前 pending 必须先带上 spans)
@@ -4552,8 +4621,11 @@ local function clearFromMenu()
   if not origin then return "not-focused" end
   state.dialogGuard = true
   local confirm = T("clear.confirm_button")
-  local answer = hs.dialog.blockAlert(
+  K.spaceAnchorShow() -- blockAlert 会 activate HS: 先在当前 Space 立锚
+  local okAlert, answer = pcall(hs.dialog.blockAlert,
     T("clear.confirm_title"), T("clear.confirm_body"), confirm, T("prompt.cancel"), "warning")
+  K.spaceAnchorDrop()
+  if not okAlert then answer = nil end
   state.dialogGuard = false
   if validITermWindow(origin) then origin:focus() end
   if answer ~= confirm then scheduleRefresh(); return "cancelled" end
@@ -4953,6 +5025,10 @@ function M._testHsIcon()
     setMenubar = function(bar) state.menubar = bar end,
     hid = function() return state.hidHsIcon end,
   }
+end
+
+function M._testSpaceAnchor()
+  return { show = K.spaceAnchorShow, drop = K.spaceAnchorDrop }
 end
 
 function M._testUx5Reset()

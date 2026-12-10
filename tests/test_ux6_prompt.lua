@@ -24,6 +24,7 @@ local function newWebview(rect, prefs, content)
   local v = { rect = rect, content = content, calls = {} }
   local function rec(name) return function(self, arg) self.calls[name] = arg == nil and true or arg; return self end end
   v.windowStyle = rec("windowStyle")
+  v.behavior = rec("behavior")
   v.allowTextEntry = rec("allowTextEntry")
   v.shadow = rec("shadow")
   v.transparent = rec("transparent")
@@ -61,6 +62,7 @@ hs = {
   canvas = { windowLevels = { floating = 3, overlay = 102 }, new = function(f)
     local c = { frame = f, deleted = false }
     function c:level(l) self.lvl = l; return self end
+    function c:behavior(b) self.beh = b; return self end
     function c:appendElements(...) self.elements = { ... }; return self end
     function c:clickActivating() return self end
     function c:show() self.shown = true; return self end
@@ -341,4 +343,17 @@ do
   GD.hiTop, GD.sheen = h0, s0
 end
 
+local function spaceOk(b, pinned)
+  local s = table.concat(b or {}, ",")
+  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
+    and (not pinned or s:find("stationary", 1, true)) and true or false
+end
+-- v1.1.1: 输入胶囊 webview / 占位胶囊 canvas 跟到全屏 Space; floating 红线不动(低于输入法候选窗)
+local nWv = 0
+for _, w in ipairs(webviews) do
+  if w.calls.windowStyle then nWv = nWv + 1; assert(spaceOk(w.calls.behavior, false), "输入胶囊 Space 登记") end
+end
+assert(nWv > 0)
+assert(#placeholders > 0)
+for _, c in ipairs(placeholders) do assert(spaceOk(c.beh, false) and c.lvl == 3, "占位胶囊 Space 登记 + floating") end
 print("UX#6 prompt placement & fallback contract ok")

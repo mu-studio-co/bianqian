@@ -16,6 +16,7 @@ Canvas.__index = Canvas
 for _, n in ipairs({ "level", "behavior", "clickActivating" }) do
   Canvas[n] = function(self) return self end
 end
+function Canvas:behavior(b) self.beh = b; return self end -- v1.1.1 记 Space 登记
 function Canvas:show(fade) self.visible = true; self.fadeIn = fade; return self end
 function Canvas:hide(fade) self.visible = false; self.fadeOut = fade; return self end
 function Canvas:appendElements(...) self.elements = { ... }; return self end
@@ -191,4 +192,12 @@ assert(controller._testRender(frame, stateData, anchors, {}))
 rows, pins = live()
 assert(#pins == 1 and not pins[1].visible, "清屏后重画: 钉不带旧悬停态")
 
+local function spaceOk(b, pinned)
+  local s = table.concat(b or {}, ",")
+  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
+    and (not pinned or s:find("stationary", 1, true)) and true or false
+end
+-- v1.1.1: 高亮/钉 canvas 全部跟到全屏 Space
+assert(#created > 0)
+for _, c in ipairs(created) do assert(spaceOk(c.beh, true), "高亮/钉 Space 登记") end
 print("glass-ui pin + rounded highlight ok")

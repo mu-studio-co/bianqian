@@ -38,7 +38,10 @@ local function runTimers(untilT)
 end
 
 local itermApp = { bundleID = function() return "com.googlecode.iterm2" end, activate = function() end }
-local hsApp = { bundleID = function() return "org.hammerspoon.Hammerspoon" end, activate = function() end }
+local spaceEvents = {}
+spaceAnchorC = nil -- v1.1.1: 锚窗 show/delete 与 HS activate 的先后
+local hsApp = { bundleID = function() return "org.hammerspoon.Hammerspoon" end,
+                activate = function() table.insert(spaceEvents, "activate") end }
 local focusCalls = 0
 local probeInFlight, axDuringProbe = false, {}
 local function ax(name) if probeInFlight then table.insert(axDuringProbe, name) end end
@@ -60,7 +63,7 @@ local function newWebview(rect, prefs, content)
   end
   function v:html(text) self.htmlText = text; return self end
   function v:windowCallback(fn) self.winCallback = fn; return self end
-  function v:hswindow() return { focus = function() v.focused = (v.focused or 0) + 1 end } end
+  function v:hswindow() return { focus = function() v.focused = (v.focused or 0) + 1 end, id = function() return 777 end } end
   function v:delete() self.deleted = (self.deleted or 0) + 1 end
   function v:evaluateJavaScript(script, cb)
     table.insert(self.js, script)
@@ -182,6 +185,17 @@ end
 
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = source:match("^(.*)/tests/[^/]+$") or "."
+hs.canvas = { windowLevels = { floating = 3, overlay = 102 }, new = function(f)
+  local c = { frame = f }
+  function c:level(l) self.lvl = l; return self end
+  function c:behavior(b) self.beh = b; return self end
+  function c:appendElements(...) return self end
+  function c:clickActivating() return self end
+  function c:show() table.insert(spaceEvents, "anchor-show"); self.c = self; spaceAnchorC = self; return self end
+  function c:delete() table.insert(spaceEvents, "anchor-delete"); self.deleted = true end
+  function c:hide() return self end
+  return c
+end }
 local controller = dofile(root .. "/overlay_controller.lua")
 local U = controller._testUx10()
 
@@ -455,6 +469,57 @@ controller.stop()
 runTimers(T + 1.5)
 assert(#textPromptCalls == nTp7, "stop 后不弹原生框")
 webviewMode = "ok"
+
+-- v1.1.1 Space 滑屏案: HS 被 activate 之前当前 Space 先立锚窗(1pt, 跟全屏 Space, floating); 开窗后即撤
+reset()
+spaceEvents = {}
+U.addHotkey()
+probeTask = lastTask()
+assert(spaceEvents[1] == "anchor-show" and spaceEvents[2] == "activate", "先有窗、再前台化: " .. table.concat(spaceEvents, ","))
+local beh = table.concat(spaceAnchorC.beh, ",")
+assert(beh:find("canJoinAllSpaces", 1, true) and beh:find("fullScreenAuxiliary", 1, true), beh)
+assert(spaceAnchorC.frame.w == 1 and spaceAnchorC.frame.h == 1 and spaceAnchorC.lvl == 3, "1pt, floating 不越级")
+runTimers(T + 0.1)
+assert(spaceEvents[#spaceEvents] == "anchor-delete" and U.prompt(), "输入窗立住即撤锚")
+local shows = 0
+for _, e in ipairs(spaceEvents) do if e == "anchor-show" then shows = shows + 1 end end
+assert(shows == 1, "一次建签只立一次锚")
+promptContent().callback({ body = { action = "cancel" } })
+probeTask:finish({ ok = true, quote = "q", session_id = "S" })
+
+-- 锚窗重入(双按热键等): 已有锚就复用, 不另立一扇、不漏删
+do
+  local A = controller._testSpaceAnchor()
+  spaceEvents = {}
+  local a1 = A.show()
+  local a2 = A.show()
+  A.drop()
+  A.drop()
+  assert(a1 == a2, "重入复用同一扇锚")
+  assert(table.concat(spaceEvents, ",") == "anchor-show,anchor-delete", table.concat(spaceEvents, ","))
+end
+
+-- v1.1.1 滑屏回归哨: show 后 0.2s 内 Space 归属变了 → timing.space_moved=1; 不变 → 0; 只记数字
+for _, case in ipairs({ { { 82 }, { 1 }, 1 }, { { 82 }, { 82 }, 0 }, { { 1, 82, 212 }, { 212, 82, 1 }, 0 } }) do
+  local calls = 0
+  hs.spaces = { windowSpaces = function(id)
+    assert(id == 777, "按输入窗自己的 id 查")
+    calls = calls + 1
+    return calls == 1 and case[1] or case[2]
+  end }
+  reset()
+  U.addHotkey()
+  probeTask = lastTask()
+  probeTask:finish({ ok = true, quote = "q", session_id = "S" })
+  runTimers(T + 0.1)
+  assert(U.prompt(), "窗开了")
+  runTimers(T + 0.3) -- 过了 0.2s 复查
+  promptContent().callback({ body = { action = "cancel" } })
+  runTimers(T + 0.5)
+  local line = lastTiming()
+  assert(line:find('"space_moved":' .. case[3], 1, true), "space_moved=" .. case[3] .. ": " .. line)
+end
+hs.spaces = nil
 
 -- ⑧ 未触发时零监听; 重放事件不被自己回收
 assert(activeTap() == nil)

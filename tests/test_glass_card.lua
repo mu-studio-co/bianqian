@@ -15,6 +15,7 @@ Canvas.__index = Canvas
 for _, n in ipairs({ "level", "behavior", "clickActivating", "show", "hide", "alpha" }) do
   Canvas[n] = function(self) return self end
 end
+function Canvas:behavior(b) self.beh = b; return self end -- v1.1.1 记 Space 登记
 function Canvas:appendElements(...) self.elements = { ... }; return self end
 function Canvas:mouseCallback(cb) self.cb = cb; return self end
 function Canvas:delete() self.deleted = true; return self end
@@ -389,4 +390,15 @@ settle()
 assert(paperCards() == pc0 + 1, "退回纸卡")
 c2.stop()
 
+local function spaceOk(b, pinned)
+  local s = table.concat(b or {}, ",")
+  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
+    and (not pinned or s:find("stationary", 1, true)) and true or false
+end
+-- v1.1.1 Space 滑屏案: 玻璃卡跟到每个 Space(含全屏), 贴字不随 Space 切换飘; level 不动
+for _, w in ipairs(webviews) do
+  local card = w.calls.windowStyle and w.calls.windowStyle[2] == "nonactivating"
+  assert(spaceOk(w.calls.behavior, card), card and "玻璃卡 Space 登记(含 stationary)" or "输入胶囊 Space 登记")
+end
+for _, c in ipairs(created) do assert(spaceOk(c.beh, true), "高亮/钉 canvas Space 登记") end
 print("glass-ui note card ok")

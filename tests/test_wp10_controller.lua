@@ -7,6 +7,7 @@
 local timers, tasks, alerts, webviews, contents, menubars = {}, {}, {}, {}, {}, {}
 local blockAnswer = "cancel" -- "confirm" = 点主按钮
 local blockAlerts = 0
+anchorLog = {} -- v1.1.1: 锚窗 show/delete 与 blockAlert 的先后
 local lastBlockAlert = nil
 local itermFocused = true
 local focusCalls = 0
@@ -57,7 +58,7 @@ end
 local function newWebview(rect, prefs, content)
   local v = { rect = rect, content = content, calls = {} }
   local function rec(name) return function(self, arg) self.calls[name] = arg == nil and true or arg; return self end end
-  for _, n in ipairs({ "windowStyle", "windowTitle", "allowTextEntry", "shadow", "deleteOnClose",
+  for _, n in ipairs({ "behavior", "windowStyle", "windowTitle", "allowTextEntry", "shadow", "deleteOnClose",
                        "show", "bringToFront", "level" }) do v[n] = rec(n) end
   function v:html(text) self.htmlText = text; return self end
   function v:windowCallback(fn) self.winCallback = fn; return self end
@@ -137,6 +138,7 @@ hs = {
   dialog = {
     textPrompt = function() return "取消", "" end,
     blockAlert = function(msg, info, b1, b2)
+      table.insert(anchorLog, "alert")
       blockAlerts = blockAlerts + 1
       lastBlockAlert = { msg, info, b1, b2 }
       return blockAnswer == "confirm" and b1 or b2
@@ -150,10 +152,13 @@ hs = {
     return t
   end },
   canvas = { new = function(frame)
-    local c = { elements = {} }
+    local c = { elements = {}, frame = frame }
+    for _, n in ipairs({ "level", "clickActivating" }) do c[n] = function(self) return self end end
+    function c:behavior(b) self.beh = b; return self end
+    function c:show() table.insert(anchorLog, "anchor-show"); self.shown = true; return self end
     function c:appendElements(e) table.insert(self.elements, e); return self end
     function c:imageFromCanvas() return { kind = "icon", elements = #self.elements } end
-    function c:delete() self.deleted = true end
+    function c:delete() if self.shown then table.insert(anchorLog, "anchor-delete") end; self.deleted = true end
     return c
   end },
   menubar = { new = function()
@@ -230,8 +235,11 @@ assert(#tasks == before + 1 and tasks[#tasks].args[2] == "send")
 -- ⑤ 清空: 先确认; 取消 → 不动账本; 确认 → bridge clear, 焦点还给 iTerm
 before = #tasks
 blockAnswer = "cancel"
+anchorLog = {}
 menuItem(bar.menuFn(), "Clear Notes").fn()
 assert(blockAlerts == 1 and #tasks == before and W.state().dialogGuard == false)
+-- v1.1.1: blockAlert 会 activate HS → 先在当前 Space 立锚, 关了即撤
+assert(table.concat(anchorLog, ",") == "anchor-show,alert,anchor-delete", table.concat(anchorLog, ","))
 blockAnswer = "confirm"
 local focusBefore = focusCalls
 menuItem(bar.menuFn(), "Clear Notes").fn()
@@ -479,6 +487,9 @@ do
   assert(W.openSettings() == "opened")
   local sv = webviews[#webviews]
   local style = table.concat(sv.calls.windowStyle, ",")
+  local sb = table.concat(sv.calls.behavior or {}, ",")
+  assert(sb:find("canJoinAllSpaces", 1, true) and sb:find("fullScreenAuxiliary", 1, true), "v1.1.1 设置窗跟到全屏 Space: " .. sb)
+  assert(sv.calls.level == 3, "floating 不动")
   assert(style:find("resizable", 1, true) and style:find("titled", 1, true) and style:find("closable", 1, true), style)
   sv.winCallback("frameChange", sv, { x = 10, y = 20, w = 500, h = 600 })
   assert(sv.frames == nil, "够大不动")
@@ -505,7 +516,7 @@ do
   local diskBefore = slurp(APPEARANCE)
   assert(W.openSettings() == "opened")
   local view = webviews[#webviews]
-  assert(view.htmlText:find('["version"]="1.1.0"', 1, true), "BOOT 带本地版本")
+  assert(view.htmlText:find('["version"]="1.1.1"', 1, true), "BOOT 带本地版本")
   assert(#gets == 0, "开设置窗不自查")
   local send = function(body) lastContent("bianqianSettings").callback({ body = body }) end
   local function lastScript() return view.scripts and view.scripts[#view.scripts] or "" end
