@@ -254,7 +254,7 @@ assert(cf.w == 500 and cf.h == 400)
 assert(P.clampSettingsFrame(nil) == nil and P.clampSettingsFrame({}) == nil)
 
 -- 检查更新(v1.1.0 第六件): 版本解析/比较、地址白名单、回包结论
-assert(P.VERSION == "1.1.1")
+assert(P.VERSION == "1.1.2")
 assert(table.concat(P.parseVersion("v1.2.3"), ".") == "1.2.3" and table.concat(P.parseVersion("1.2"), ".") == "1.2.0")
 assert(table.concat(P.parseVersion("V2.0.0-rc1"), ".") == "2.0.0", "预发布后缀忽略")
 assert(P.parseVersion("latest") == nil and P.parseVersion(nil) == nil and P.parseVersion("") == nil)
@@ -344,6 +344,19 @@ do
   -- 滑杆手调后 preset 名留着, 但手调 alpha 赢
   o = P.withMarker(P.withPreset({}, "blue"), "#0A84FF", 0.45)
   assert(o.marker.preset == "blue" and o.marker.alpha == 0.45)
+end
+
+-- v1.1.2: behavior 一律数值位掩码(真 HS 的 webview:behavior 只收 number)
+do
+  assert(P.behaviorMask({ "canJoinAllSpaces", "fullScreenAuxiliary" }) == 257, "无 HS 表 → 常量兜底")
+  assert(P.behaviorMask({ "canJoinAllSpaces", "stationary", "fullScreenAuxiliary" }) == 273)
+  assert(P.behaviorMask({}) == 0 and P.behaviorMask({ "nope" }) == 0, "不认识的标签不加位")
+  hs.canvas = { windowBehaviors = { canJoinAllSpaces = 1 << 3, fullScreenAuxiliary = 1 << 5 } }
+  assert(P.behaviorMask(P.SETTINGS_BEHAVIOR) == 40, "优先取 HS 自带表")
+  hs.canvas = { windowBehaviors = { canJoinAllSpaces = 1 } }
+  assert(P.behaviorMask(P.SETTINGS_BEHAVIOR) == 257, "HS 表缺项 → 该项常量兜底")
+  hs.canvas = nil
+  assert(math.type(P.behaviorMask(P.SETTINGS_BEHAVIOR)) == "integer")
 end
 
 print("WP10 panel contract ok")

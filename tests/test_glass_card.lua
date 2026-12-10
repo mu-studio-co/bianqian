@@ -46,6 +46,11 @@ local function newWebview(rect, prefs, content)
   for _, n in ipairs({ "windowStyle", "allowTextEntry", "transparent", "shadow", "deleteOnClose", "behavior", "level" }) do
     v[n] = rec(n)
   end
+  -- v1.1.2: 与真 HS 一样, webview:behavior 只收 number(传 table 抛原文错)
+  function v:behavior(arg)
+    if math.type(arg) ~= "integer" then error("ERROR: incorrect type '" .. type(arg) .. "' for argument 2 (expected number)") end
+    self.calls.behavior = arg; return self
+  end
   function v:html(text) self.htmlText = text; self.loads = (self.loads or 0) + 1; return self end
   function v:frame(f) if f then self.rect = f; return self end; return self.rect end
   function v:topLeft(p) self.rect = { x = p.x, y = p.y, w = self.rect.w, h = self.rect.h }; return self end
@@ -391,9 +396,9 @@ assert(paperCards() == pc0 + 1, "退回纸卡")
 c2.stop()
 
 local function spaceOk(b, pinned)
-  local s = table.concat(b or {}, ",")
-  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
-    and (not pinned or s:find("stationary", 1, true)) and true or false
+  -- v1.1.2: 必须是数值位掩码(真 HS 的 webview:behavior 只收 number); 1/16/256 = NSWindowCollectionBehavior
+  if math.type(b) ~= "integer" then return false end
+  return b & 1 ~= 0 and b & 256 ~= 0 and (not pinned or b & 16 ~= 0)
 end
 -- v1.1.1 Space 滑屏案: 玻璃卡跟到每个 Space(含全屏), 贴字不随 Space 切换飘; level 不动
 for _, w in ipairs(webviews) do

@@ -24,7 +24,11 @@ local function newWebview(rect, prefs, content)
   local v = { rect = rect, content = content, calls = {} }
   local function rec(name) return function(self, arg) self.calls[name] = arg == nil and true or arg; return self end end
   v.windowStyle = rec("windowStyle")
-  v.behavior = rec("behavior")
+  -- v1.1.2: 与真 HS 一样, webview:behavior 只收 number(传 table 抛原文错)
+  function v:behavior(arg)
+    if math.type(arg) ~= "integer" then error("ERROR: incorrect type '" .. type(arg) .. "' for argument 2 (expected number)") end
+    self.calls.behavior = arg; return self
+  end
   v.allowTextEntry = rec("allowTextEntry")
   v.shadow = rec("shadow")
   v.transparent = rec("transparent")
@@ -344,9 +348,9 @@ do
 end
 
 local function spaceOk(b, pinned)
-  local s = table.concat(b or {}, ",")
-  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
-    and (not pinned or s:find("stationary", 1, true)) and true or false
+  -- v1.1.2: 必须是数值位掩码(真 HS 的 webview:behavior 只收 number); 1/16/256 = NSWindowCollectionBehavior
+  if math.type(b) ~= "integer" then return false end
+  return b & 1 ~= 0 and b & 256 ~= 0 and (not pinned or b & 16 ~= 0)
 end
 -- v1.1.1: 输入胶囊 webview / 占位胶囊 canvas 跟到全屏 Space; floating 红线不动(低于输入法候选窗)
 local nWv = 0

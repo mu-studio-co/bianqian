@@ -60,6 +60,11 @@ local function newWebview(rect, prefs, content)
   local function rec(name) return function(self, arg) self.calls[name] = arg == nil and true or arg; return self end end
   for _, n in ipairs({ "behavior", "windowStyle", "windowTitle", "allowTextEntry", "shadow", "deleteOnClose",
                        "show", "bringToFront", "level" }) do v[n] = rec(n) end
+  -- v1.1.2: 与真 HS 一样, webview:behavior 只收 number(传 table 抛原文错)
+  function v:behavior(arg)
+    if math.type(arg) ~= "integer" then error("ERROR: incorrect type '" .. type(arg) .. "' for argument 2 (expected number)") end
+    self.calls.behavior = arg; return self
+  end
   function v:html(text) self.htmlText = text; return self end
   function v:windowCallback(fn) self.winCallback = fn; return self end
   function v:frame(f) self.frames = self.frames or {}; table.insert(self.frames, f); return self end
@@ -487,8 +492,8 @@ do
   assert(W.openSettings() == "opened")
   local sv = webviews[#webviews]
   local style = table.concat(sv.calls.windowStyle, ",")
-  local sb = table.concat(sv.calls.behavior or {}, ",")
-  assert(sb:find("canJoinAllSpaces", 1, true) and sb:find("fullScreenAuxiliary", 1, true), "v1.1.1 设置窗跟到全屏 Space: " .. sb)
+  local sb = sv.calls.behavior
+  assert(math.type(sb) == "integer" and sb & 1 ~= 0 and sb & 256 ~= 0, "v1.1.2 设置窗跟到全屏 Space(数值掩码): " .. tostring(sb))
   assert(sv.calls.level == 3, "floating 不动")
   assert(style:find("resizable", 1, true) and style:find("titled", 1, true) and style:find("closable", 1, true), style)
   sv.winCallback("frameChange", sv, { x = 10, y = 20, w = 500, h = 600 })
@@ -516,7 +521,7 @@ do
   local diskBefore = slurp(APPEARANCE)
   assert(W.openSettings() == "opened")
   local view = webviews[#webviews]
-  assert(view.htmlText:find('["version"]="1.1.1"', 1, true), "BOOT 带本地版本")
+  assert(view.htmlText:find('["version"]="1.1.2"', 1, true), "BOOT 带本地版本")
   assert(#gets == 0, "开设置窗不自查")
   local send = function(body) lastContent("bianqianSettings").callback({ body = body }) end
   local function lastScript() return view.scripts and view.scripts[#view.scripts] or "" end

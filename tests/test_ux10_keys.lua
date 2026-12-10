@@ -153,6 +153,8 @@ hs = {
   },
   dialog = { textPrompt = function(...)
     local args = { ... }
+    args.anchorLive = spaceAnchorC ~= nil and not spaceAnchorC.deleted -- v1.1.2: 阻塞框开时锚在
+    if textPromptThrows then textPromptThrows = false; error("native-boom") end
     table.insert(textPromptCalls, args)
     return args[4], (args[3] or "") .. "!"
   end },
@@ -421,6 +423,9 @@ local longQuote = string.rep("中文摘录", 40) -- 160 字
 probeTask:finish({ ok = true, quote = "选中的\n字  " .. longQuote, session_id = "S" })
 runTimers(T + 0.1)
 assert(#textPromptCalls == nTp7 + 1, "probe 回来即开")
+-- v1.1.2 ⌘⇧A 滑屏(工作机真机): 延后开的阻塞框也要有锚护着, 框关即撤
+assert(textPromptCalls[#textPromptCalls].anchorLive, "延后开的原生框: 开框时当前 Space 有锚")
+assert(spaceAnchorC.deleted, "原生框关了锚就撤")
 local body = textPromptCalls[#textPromptCalls][2]
 assert(body:find("选中的 字 中文摘录", 1, true), "摘录带进对话框: " .. body)
 assert(body:find("…$") and utf8.len(body), "超长按字符截, 不切碎 UTF-8")
@@ -428,6 +433,19 @@ local excerpt = body:match("\n([^\n]*)$")
 assert(utf8.len(excerpt) == 121, "120 字 + …: " .. tostring(utf8.len(excerpt)))
 assert(lastTask().args[2] == "commit", "照常落账")
 lastTask():finish({ ok = true, anchor_id = "A7c", session_id = "S" })
+
+do -- 阻塞框自己抛错: 锚照撤, 错照旧往上抛(不吞成"取消")
+  reset()
+  U.addHotkey()
+  local pt = lastTask()
+  runTimers(T + 0.1)
+  textPromptThrows = true
+  pt:finish({ ok = true, quote = "q", session_id = "S" })
+  local okRun, errRun = pcall(runTimers, T + 0.1)
+  assert(not okRun and tostring(errRun):find("native-boom", 1, true), "原生框抛错不被吞: " .. tostring(errRun))
+  assert(spaceAnchorC.deleted, "抛错也撤锚")
+  textPromptThrows = false
+end
 
 -- ⑦e 等的时候 probe 失败且没打字: 不开空框, 只报错(与"窗还没开就失败"同口径)
 reset()
@@ -476,8 +494,8 @@ spaceEvents = {}
 U.addHotkey()
 probeTask = lastTask()
 assert(spaceEvents[1] == "anchor-show" and spaceEvents[2] == "activate", "先有窗、再前台化: " .. table.concat(spaceEvents, ","))
-local beh = table.concat(spaceAnchorC.beh, ",")
-assert(beh:find("canJoinAllSpaces", 1, true) and beh:find("fullScreenAuxiliary", 1, true), beh)
+local beh = spaceAnchorC.beh
+assert(math.type(beh) == "integer" and beh & 1 ~= 0 and beh & 256 ~= 0, "锚窗数值掩码: " .. tostring(beh))
 assert(spaceAnchorC.frame.w == 1 and spaceAnchorC.frame.h == 1 and spaceAnchorC.lvl == 3, "1pt, floating 不越级")
 runTimers(T + 0.1)
 assert(spaceEvents[#spaceEvents] == "anchor-delete" and U.prompt(), "输入窗立住即撤锚")
@@ -497,6 +515,12 @@ do
   A.drop()
   assert(a1 == a2, "重入复用同一扇锚")
   assert(table.concat(spaceEvents, ",") == "anchor-show,anchor-delete", table.concat(spaceEvents, ","))
+  -- v1.1.2: 位值优先取 HS 自带 windowBehaviors 表(数值), 不是标签 table
+  hs.canvas.windowBehaviors = { canJoinAllSpaces = 1 << 4, fullScreenAuxiliary = 1 << 9 }
+  A.show()
+  assert(spaceAnchorC.beh == (1 << 4 | 1 << 9), "锚窗掩码取 HS 表: " .. tostring(spaceAnchorC.beh))
+  A.drop()
+  hs.canvas.windowBehaviors = nil
 end
 
 -- v1.1.1 滑屏回归哨: show 后 0.2s 内 Space 归属变了 → timing.space_moved=1; 不变 → 0; 只记数字

@@ -34,7 +34,7 @@ end
 
 -- 检查更新(v1.1.0 第六件, 用户 定调: 纯主动, 零角标零自查零落盘)。
 -- 版本号只住这里; 发版脚本守门: --tag vX.Y.Z 必须等于本常量, 否则中止。
-P.VERSION = "1.1.1"
+P.VERSION = "1.1.2"
 P.RELEASES_API = "https://api.github.com/repos/mu-studio-co/bianqian/releases/latest"
 P.RELEASES_PAGE = "https://github.com/mu-studio-co/bianqian/releases"
 P.GUIDE_URL = "https://github.com/mu-studio-co/bianqian"
@@ -505,7 +505,7 @@ function P.openSettings(ctx)
     if not view then error("webview-new-nil") end
     view:windowStyle({ "titled", "closable", "resizable" })
     -- v1.1.1: 全屏 iTerm 时从菜单栏开设置, 窗在当前 Space 弹(不拽桌面)
-    if view.behavior then view:behavior({ "canJoinAllSpaces", "fullScreenAuxiliary" }) end
+    if view.behavior then view:behavior(P.behaviorMask(P.SETTINGS_BEHAVIOR)) end
     view:shadow(true)
     view:windowTitle(ctx.title or "Bianqian Settings")
     view:allowTextEntry(true)
@@ -557,6 +557,19 @@ function P.settingsFrame(screenFrame, size)
   local h = math.min(size.h, screenFrame.h)
   return { x = screenFrame.x + (screenFrame.w - w) / 2,
            y = screenFrame.y + (screenFrame.h - h) / 3, w = w, h = h }
+end
+
+-- v1.1.2: hs.webview:behavior() 只收 number, 传 table 在真 HS 上抛错(设置窗打不开)。
+-- 位值取 HS 自带表, 缺了用 NSWindowCollectionBehavior 常量兜底。
+P.SETTINGS_BEHAVIOR = { "canJoinAllSpaces", "fullScreenAuxiliary" }
+P.BEHAVIOR_BITS = { canJoinAllSpaces = 1, stationary = 16, fullScreenAuxiliary = 256 }
+function P.behaviorMask(labels)
+  local src = (hs and hs.canvas and type(hs.canvas.windowBehaviors) == "table" and hs.canvas.windowBehaviors) or {}
+  local mask = 0
+  for _, label in ipairs(labels) do
+    mask = mask | (math.tointeger(src[label]) or P.BEHAVIOR_BITS[label] or 0)
+  end
+  return mask
 end
 
 return P

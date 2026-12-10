@@ -578,6 +578,18 @@ end
 -- level 一律不动(floating/overlay 红线, 低于输入法候选窗)。
 K.SPACE_BEHAVIOR = { "canJoinAllSpaces", "fullScreenAuxiliary" }
 K.SPACE_BEHAVIOR_PINNED = { "canJoinAllSpaces", "stationary", "fullScreenAuxiliary" } -- 贴字的高亮/卡
+-- v1.1.2: hs.webview:behavior() 只收 number(传 table = "incorrect type 'table' for argument 2"),
+-- hs.canvas 收 number/table 都行。统一传数值位掩码; 位值取 HS 自带表, 缺了用
+-- NSWindowCollectionBehavior 常量兜底。
+K.BEHAVIOR_BITS = { canJoinAllSpaces = 1, stationary = 16, fullScreenAuxiliary = 256 }
+function K.behaviorMask(labels)
+  local src = (hs.canvas and type(hs.canvas.windowBehaviors) == "table" and hs.canvas.windowBehaviors) or {}
+  local mask = 0
+  for _, label in ipairs(labels) do
+    mask = mask | (math.tointeger(src[label]) or K.BEHAVIOR_BITS[label] or 0)
+  end
+  return mask
+end
 
 -- 先有窗、再前台化: HS 被 activate 的那一刻若当前 Space 没有它的窗, macOS(默认"切到有该应用
 -- 窗口的空间")会把桌面拽去 HS 别处的窗(Console 等)。所以任何会把 HS 拉到前台的动作
@@ -593,7 +605,7 @@ function K.spaceAnchorShow()
     local levels = hs.canvas.windowLevels or {}
     K.spaceAnchor = hs.canvas.new({ x = f.x, y = f.y, w = 1, h = 1 })
       :level(levels.floating or 3)
-      :behavior(K.SPACE_BEHAVIOR)
+      :behavior(K.behaviorMask(K.SPACE_BEHAVIOR))
       :appendElements({ type = "rectangle", action = "fill", fillColor = { white = 0, alpha = 0.01 } })
       :clickActivating(false)
       :show()
@@ -1532,7 +1544,7 @@ local function createHighlightCanvases(anchor, items)
   for _, item in ipairs(items) do
     local canvas = hs.canvas.new(item.rect)
       :level(hs.canvas.windowLevels.overlay)
-      :behavior(K.SPACE_BEHAVIOR_PINNED)
+      :behavior(K.behaviorMask(K.SPACE_BEHAVIOR_PINNED))
       :appendElements(table.unpack(item.elements))
       :mouseCallback(function(c, message)
         if message == "mouseDown" then K.noteOwnClick(); toggleAnchor(anchor.id)
@@ -1771,7 +1783,7 @@ function K.cardEnsure()
     if v.transparent then v:transparent(true) end
     v:shadow(false)
     if v.deleteOnClose then v:deleteOnClose(false) end
-    if v.behavior then pcall(function() v:behavior(K.SPACE_BEHAVIOR_PINNED) end) end
+    if v.behavior then pcall(function() v:behavior(K.behaviorMask(K.SPACE_BEHAVIOR_PINNED)) end) end
     v:level(hs.canvas.windowLevels.overlay)
     return v
   end)
@@ -1973,7 +1985,7 @@ local function makeNoteCanvas(anchor, sessionId, windowFrame, geometry, tracking
   local canvas
   canvas = hs.canvas.new({ x = x, y = y, w = width, h = height })
     :level(hs.canvas.windowLevels.overlay)
-    :behavior(K.SPACE_BEHAVIOR_PINNED)
+    :behavior(K.behaviorMask(K.SPACE_BEHAVIOR_PINNED))
     :appendElements(table.unpack(elements))
     :mouseCallback(function(_, message, id)
       if message == "mouseEnter" or message == "mouseExit" then
@@ -2843,7 +2855,7 @@ function K.showPromptPlaceholder(f)
     local levels = hs.canvas.windowLevels or {}
     K.promptPlaceholder = hs.canvas.new({ x = f.x, y = f.y, w = f.w, h = f.h })
       :level(levels.floating or 3)
-      :behavior(K.SPACE_BEHAVIOR)
+      :behavior(K.behaviorMask(K.SPACE_BEHAVIOR))
       :appendElements({
         type = "rectangle", id = "ph-body", action = "strokeAndFill",
         roundedRectRadii = { xRadius = f.h / 2, yRadius = f.h / 2 },
@@ -2933,7 +2945,12 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       -- UX#10: 原生框是阻塞的、没有 ready 信号: 先收掉键击缓冲, 能预填的预填
       local prefill = gate and gate.beforeNative and gate.beforeNative() or nil
       local live = gate and gate.quote and gate.quote() or nil
-      local button, note = nativeNotePrompt(live or quote, prefill)
+      -- v1.1.2 ⌘⇧A 滑屏: 等 probe 时 whenDialogHostFocused 已撤锚, 阻塞框会再把 HS 拉前台 →
+      -- 当前 Space 没 HS 窗就被拽去 Console 那桌。开框期间自己再立一次锚, 框关即撤。
+      K.spaceAnchorShow()
+      local okNative, button, note = pcall(nativeNotePrompt, live or quote, prefill)
+      K.spaceAnchorDrop()
+      if not okNative then error(button, 0) end
       finish(button, note)
     end
     openNative()
@@ -2995,7 +3012,7 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
     )
     if not view then error("webview-new-nil") end
     view:windowStyle({ "borderless" })
-    if view.behavior then view:behavior(K.SPACE_BEHAVIOR) end -- v1.1.1: 全屏 Space 里也原地开
+    if view.behavior then view:behavior(K.behaviorMask(K.SPACE_BEHAVIOR)) end -- v1.1.1: 全屏 Space 里也原地开
     view:allowTextEntry(true)
     -- glass-ui: 窗体透明, 阴影交给 CSS(系统阴影会描出整块矩形窗)
     if view.transparent then view:transparent(true) end

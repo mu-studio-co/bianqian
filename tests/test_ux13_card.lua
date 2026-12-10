@@ -170,9 +170,9 @@ c:click("toggle")
 assert(controller._testExpanded().a1 ~= true and deletes() == before)
 
 local function spaceOk(b, pinned)
-  local s = table.concat(b or {}, ",")
-  return s:find("canJoinAllSpaces", 1, true) and s:find("fullScreenAuxiliary", 1, true)
-    and (not pinned or s:find("stationary", 1, true)) and true or false
+  -- v1.1.2: 必须是数值位掩码(真 HS 的 webview:behavior 只收 number); 1/16/256 = NSWindowCollectionBehavior
+  if math.type(b) ~= "integer" then return false end
+  return b & 1 ~= 0 and b & 256 ~= 0 and (not pinned or b & 16 ~= 0)
 end
 -- v1.1.1: 纸卡/高亮 canvas 全部跟到全屏 Space
 assert(#created > 0)
