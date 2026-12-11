@@ -33,6 +33,8 @@ PREDICT_STATS = DIAG_DIR / "predict_stats.json"   # UX#9 回访: 滚轮预测计
 FOCUS_CLEAR = DIAG_DIR / "focus_clear.jsonl"      # UX#14: 因焦点清屏, Lua 每次一行
 UX15 = DIAG_DIR / "ux15.json"                     # UX#15: 空划拉贴便签 按结果分桶计数
 UX5_RING = DIAG_DIR / "ux5_ring.json"             # UX#15b: 划拉各阶段定长环形缓冲
+TRANSITIONS = DIAG_DIR / "anchor_transitions.json"  # UX#17: 每锚最近一次判决迁移
+TRANSITIONS_KEEP = 20
 KEEP = 50
 SCHEMA = 1
 
@@ -210,6 +212,90 @@ def read_ux5_ring() -> list[dict]:
     return out
 
 
+_ANCHOR_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def _verdict(entry) -> tuple:
+    """tracker 判决 → (status, reason); 只认枚举, 别的一律当没有。"""
+    if not isinstance(entry, dict):
+        return None, None
+    status, reason = entry.get("status"), entry.get("reason")
+    return (status if isinstance(status, str) and _ENUM.match(status) else None,
+            reason if isinstance(reason, str) and _ENUM.match(reason) else None)
+
+
+def note_transitions(previous, current, now: float | None = None) -> bool:
+    """UX#17 迁移小灯: 比对 tracker 上一份与这一份判决, 每锚只留最近一次
+    status/reason 迁移(from/to/reason/t/n)。整文件覆盖, 最多 TRANSITIONS_KEEP 锚。
+    只在 tracker 本来就要写盘(判决变了)时被调用; 诊断永不打断真路径。"""
+    try:
+        prev = previous if isinstance(previous, dict) else {}
+        cur = current if isinstance(current, dict) else {}
+        changes = {}
+        for anchor_id, entry in cur.items():
+            if not isinstance(anchor_id, str) or not _ANCHOR_ID.match(anchor_id):
+                continue
+            new, old = _verdict(entry), _verdict(prev.get(anchor_id))
+            if new[0] is None or new == old:
+                continue
+            changes[anchor_id] = (old, new)
+        if not changes:
+            return False
+        try:
+            book = json.loads(TRANSITIONS.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            book = {}
+        items = book.get("anchors") if isinstance(book, dict) else None
+        items = dict(items) if isinstance(items, dict) else {}
+        t = round(time.time() if now is None else now, 3)
+        for anchor_id, (old, new) in changes.items():
+            last = items.get(anchor_id)
+            count = last.get("n") if isinstance(last, dict) else 0
+            item = {"from": old[0] or "none", "to": new[0], "t": t,
+                    "n": (count if isinstance(count, int) and not isinstance(count, bool) else 0) + 1}
+            if new[1]:
+                item["reason"] = new[1]
+            items[anchor_id] = item
+        newest = sorted(items.items(), key=lambda kv: kv[1].get("t", 0)
+                        if isinstance(kv[1], dict) else 0, reverse=True)[:TRANSITIONS_KEEP]
+        DIAG_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".transitions.", dir=DIAG_DIR)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"v": 1, "anchors": dict(newest)}, handle, sort_keys=True)
+        os.replace(tmp, TRANSITIONS)
+        return True
+    except Exception:
+        return False
+
+
+def read_anchor_transitions() -> dict:
+    """UX#17 导出: 只放行 锚 id → from/to/reason 枚举 + t/n 数字。"""
+    try:
+        book = json.loads(TRANSITIONS.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    items = book.get("anchors") if isinstance(book, dict) else None
+    out = {}
+    for anchor_id, entry in (items.items() if isinstance(items, dict) else []):
+        if not isinstance(anchor_id, str) or not _ANCHOR_ID.match(anchor_id) \
+                or not isinstance(entry, dict):
+            continue
+        clean = {}
+        for key in ("from", "to", "reason"):
+            value = entry.get(key)
+            if isinstance(value, str) and _ENUM.match(value):
+                clean[key] = value
+        for key in ("t", "n"):
+            value = entry.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                clean[key] = value
+        if "to" in clean:
+            out[anchor_id] = clean
+        if len(out) >= TRANSITIONS_KEEP:
+            break
+    return out
+
+
 def _read_enum_jsonl(source: Path, limit: int) -> list[dict]:
     try:
         lines = source.read_text(encoding="utf-8").splitlines()
@@ -300,6 +386,7 @@ def build_export(limit: int = KEEP, salt: bytes | None = None) -> dict:
         "focus_clear": read_focus_clear(limit),
         "ux15": read_ux15(),
         "ux5_ring": read_ux5_ring(),
+        "anchor_transitions": read_anchor_transitions(),
     }
 
 

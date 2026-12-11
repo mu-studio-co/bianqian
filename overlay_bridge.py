@@ -994,6 +994,10 @@ def _publish_tracking_if_changed(payload: dict, sampled_at=None) -> bool:
     if (previous == payload
             and (grid is None or current.get("grid") == grid)):
         return False
+    # UX#17 迁移小灯: 判决本来就变了才走到这里, 顺手比对每锚 status/reason(零 RPC)
+    capture_diag.note_transitions(
+        previous.get("anchors") if isinstance(previous, dict) else None,
+        payload.get("anchors"))
     if sampled_at is not None:
         payload = {**payload, "sampled_at": round(sampled_at, 4)}
     update = {"scroll_tracking": payload}

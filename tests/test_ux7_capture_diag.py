@@ -349,6 +349,93 @@ class ExportTest(DiagSandbox):
             {"stage": "confirm-armed", "t": 1002}])
         self.assertNotIn("secret", json.dumps(data))
 
+    def _transitions(self):
+        path = self.tmp / "diag" / "anchor_transitions.json"
+        return path, mock.patch.object(capture_diag, "TRANSITIONS", path)
+
+    def test_ux17_transition_lamp_keeps_last_change_per_anchor(self):
+        # UX#17 (12/11): 每锚只留最近一次迁移; 没变不写; 来回翻累计 n
+        path, patch = self._transitions()
+        with patch:
+            self.assertTrue(capture_diag.note_transitions(
+                None, {"a1": {"status": "visible", "visible_delta": 0}}, now=10))
+            book = json.loads(path.read_text())["anchors"]
+            self.assertEqual(book["a1"], {"from": "none", "to": "visible", "t": 10, "n": 1})
+            same = {"a1": {"status": "visible", "visible_delta": 3}}
+            self.assertFalse(capture_diag.note_transitions(
+                {"a1": {"status": "visible"}}, same, now=11), "只有 delta 变: 不算迁移不写")
+            self.assertEqual(json.loads(path.read_text())["anchors"]["a1"]["t"], 10)
+            capture_diag.note_transitions(
+                same, {"a1": {"status": "hidden", "reason": "viewport-signature-ambiguous"}}, now=12)
+            capture_diag.note_transitions(
+                {"a1": {"status": "hidden", "reason": "viewport-signature-ambiguous"}},
+                {"a1": {"status": "hidden", "reason": "offscreen"}}, now=13)
+            item = json.loads(path.read_text())["anchors"]["a1"]
+            self.assertEqual(item, {"from": "hidden", "to": "hidden", "reason": "offscreen", "t": 13, "n": 3},
+                             "reason 变也算迁移; n 累计")
+
+    def test_ux17_transition_lamp_caps_and_scrubs(self):
+        path, patch = self._transitions()
+        with patch:
+            prev = {}
+            for i in range(25):
+                cur = {f"a{i:02d}": {"status": "stale", "reason": "signature-mismatch"}}
+                capture_diag.note_transitions(prev, cur, now=100 + i)
+            book = json.loads(path.read_text())["anchors"]
+            self.assertEqual(len(book), capture_diag.TRANSITIONS_KEEP, "最多 20 锚")
+            self.assertNotIn("a00", book, "最旧的被挤掉")
+            self.assertIn("a24", book)
+            # 非枚举 reason / 怪 id / 非 dict 判决一律不进
+            capture_diag.note_transitions({}, {"b1": {"status": "hidden", "reason": "secret text here"},
+                                              "bad id!": {"status": "hidden"}, "b2": "junk"}, now=200)
+            book = json.loads(path.read_text())["anchors"]
+            self.assertEqual(book["b1"], {"from": "none", "to": "hidden", "t": 200, "n": 1})
+            self.assertNotIn("bad id!", book)
+            self.assertNotIn("b2", book)
+            # 导出白名单: 手工塞进去的文字字段/坏值不出门
+            raw = json.loads(path.read_text())
+            raw["anchors"]["b1"]["quote"] = "secret"
+            raw["anchors"]["b1"]["reason"] = "has spaces in it"
+            raw["anchors"]["evil id"] = {"to": "visible"}
+            path.write_text(json.dumps(raw))
+            data = capture_diag.build_export()
+            self.assertEqual(data["anchor_transitions"]["b1"], {"from": "none", "to": "hidden", "t": 200, "n": 1})
+            self.assertNotIn("evil id", data["anchor_transitions"])
+            self.assertNotIn("secret", json.dumps(data))
+            self.assertLessEqual(len(data["anchor_transitions"]), capture_diag.TRANSITIONS_KEEP)
+
+    def test_ux17_export_rejects_odd_anchor_ids(self):
+        path, patch = self._transitions()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"v": 1, "anchors": {
+            "evil id": {"to": "visible", "t": 1, "n": 1}, "ok1": {"to": "hidden", "t": 2, "n": 1}}}))
+        with patch:
+            self.assertEqual(capture_diag.read_anchor_transitions(), {"ok1": {"to": "hidden", "t": 2, "n": 1}})
+
+    def test_ux17_transition_lamp_never_raises(self):
+        path, patch = self._transitions()
+        with patch, mock.patch.object(capture_diag.os, "replace", side_effect=OSError("disk")):
+            self.assertFalse(capture_diag.note_transitions({}, {"a1": {"status": "visible"}}, now=1))
+
+    def test_ux17_bridge_publish_feeds_lamp_only_on_change(self):
+        path, patch = self._transitions()
+        state = self.tmp / "state.json"
+        def payload(status, reason=None):
+            entry = {"status": status, **({"reason": reason} if reason else {})}
+            return {**ob._tracking_payload("S", [], active=True, line_info={
+                "first_visible": 1, "overflow": 0, "rows": 2, "cols": 3}), "anchors": {"a1": entry}}
+        with patch, mock.patch.object(ob, "STATE", state):
+            self.assertTrue(ob._publish_tracking_if_changed(payload("visible"), 1.0))
+            self.assertTrue(ob._publish_tracking_if_changed(
+                payload("hidden", "viewport-signature-ambiguous"), 2.0))
+            item = json.loads(path.read_text())["anchors"]["a1"]
+            self.assertEqual((item["from"], item["to"], item["reason"], item["n"]),
+                             ("visible", "hidden", "viewport-signature-ambiguous", 2))
+            before = path.stat().st_mtime_ns
+            self.assertFalse(ob._publish_tracking_if_changed(
+                payload("hidden", "viewport-signature-ambiguous"), 3.0))
+            self.assertEqual(path.stat().st_mtime_ns, before, "判决没变: 小灯不写")
+
     def test_export_file_and_cli(self):
         capture_diag.record("probe", diag_id="d1", row_hashes=[])
         out = io.StringIO()
