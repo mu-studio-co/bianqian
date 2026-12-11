@@ -530,5 +530,45 @@ do
   controller._testGlassPin(false)
 end
 
+-- UX#18(12/11, 评审批): 关窗后补画还债。两锚相邻, 输入窗压住下面那条 → 开窗收起;
+-- 关窗补画命中平移复用(外观/位置全同)时必须把它放回来, 且是复用回来的(不靠新建碰巧治好)。
+do
+  local twoState = function()
+    local st = stateWith(100, 0)
+    st.scroll_tracking.anchors.a2 = { status = "visible", visible_delta = 0 }
+    return st
+  end
+  local TWO = { anchor("a1", 8), anchor("a2", 10) }
+  T = T + 0.05
+  assert(controller._testRender(FRAME, twoState(), TWO, {}))
+  local up, down = canvasOf("a1"), canvasOf("a2")
+  assert(up.visible and down.visible)
+  -- 输入窗只压住 a2 那行(a1 行在窗上方)
+  local r2 = U.state().items.a2[1].rect
+  U.setPromptFrame({ x = r2.x, y = r2.y - 1, w = r2.w, h = CELL * 3 })
+  U.promptSweep()
+  assert(down.visible == false and up.visible == true, "开窗: 只收被盖住的那条")
+  assert(U.promptSwept().a2 == true and U.promptSwept().a1 == nil, "按锚留记号")
+  -- 关窗 → endFlow 补画(hold 期零重建, 这是开窗后的第一帧)
+  U.setPromptFrame(nil)
+  local n0 = #created
+  T = T + 0.05
+  assert(controller._testRender(FRAME, twoState(), TWO, {}))
+  assert(canvasOf("a2") == down and canvasOf("a1") == up and #created == n0, "平移复用, 未新建")
+  assert(down.visible == true, "关窗那次补画即还债, 不等焦点事件")
+  assert(next(U.promptSwept()) == nil, "存完即清")
+  -- 记号不跨帧: 复用后被滚轮预测以外的路径藏起的 canvas, 下一帧不得被上一轮记号翻出来
+  down:hide()
+  T = T + 0.05
+  assert(controller._testRender(FRAME, twoState(), TWO, {}))
+  assert(canvasOf("a2") == down and down.visible == false, "上一轮记号已清, 下一帧不误吃")
+  -- 窗还开着时的补画: 被盖住的照样不画(层级案 A 不变)
+  U.setPromptFrame({ x = r2.x, y = r2.y - 1, w = r2.w, h = CELL * 3 })
+  T = T + 0.05
+  assert(controller._testRender(FRAME, twoState(), TWO, {}))
+  assert(U.state().canvases.a2 == nil and canvasOf("a1").visible, "窗开着: a2 不画, a1 照画")
+  U.setPromptFrame(nil)
+end
+
 io.open = realOpen
 print("UX#9 follow ok")

@@ -34,7 +34,7 @@ end
 
 -- 检查更新(v1.1.0 第六件, 用户 定调: 纯主动, 零角标零自查零落盘)。
 -- 版本号只住这里; 发版脚本守门: --tag vX.Y.Z 必须等于本常量, 否则中止。
-P.VERSION = "1.1.5"
+P.VERSION = "1.1.6"
 P.RELEASES_API = "https://api.github.com/repos/mu-studio-co/bianqian/releases/latest"
 P.RELEASES_PAGE = "https://github.com/mu-studio-co/bianqian/releases"
 P.GUIDE_URL = "https://github.com/mu-studio-co/bianqian"

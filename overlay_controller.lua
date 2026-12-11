@@ -585,6 +585,7 @@ local function clearDrawing()
   state.noteBase = {}
   state.predictedDy = 0
   state.predictHidden = false
+  K.promptSwept = {}
 end
 
 local function focusedITermWindow()
@@ -1375,6 +1376,23 @@ local function hiddenByNotePrompt(rect)
       and rect.y < f.y + f.h and rect.y + rect.h > f.y
 end
 
+-- UX#18(12/11, 评审批): 开窗收起被盖住的锚 canvas 时按锚留记号。关窗后补画若命中平移复用
+-- (外观/位置全同), 复用分支只认 previous.hidden 才 show——不留记号 = 关窗后那条一直藏着,
+-- 要等失焦清场重建才回来。记号由 renderAnchors 存帧时吃掉, 存完即清, 不跨帧。
+K.promptSwept = {}
+function K.promptSweep()
+  for id, canvases in pairs(state.highlightCanvases) do
+    local items = state.highlightItems[id]
+    for i, canvas in ipairs(canvases) do
+      local rect = items and items[i] and items[i].rect
+      if rect and hiddenByNotePrompt(rect) then
+        pcall(function() canvas:hide() end)
+        K.promptSwept[id] = true
+      end
+    end
+  end
+end
+
 local function colorKey(color)
   if type(color) ~= "table" then return tostring(color) end
   local parts = {}
@@ -2077,8 +2095,10 @@ local function renderAnchors(frame, stateData, anchors)
   local previous = {}
   for id, canvases in pairs(state.highlightCanvases) do
     previous[id] = { canvases = canvases, items = state.highlightItems[id],
-                     shifted = state.predictedDy ~= 0, hidden = state.predictHidden }
+                     shifted = state.predictedDy ~= 0,
+                     hidden = state.predictHidden or K.promptSwept[id] == true }
   end
+  K.promptSwept = {} -- UX#18: 存完即清, 下一帧不吃上一轮的记号
   destroyCanvas(state.displayCanvas)
   state.displayCanvas = nil
   for _, canvas in pairs(state.noteCanvases) do destroyCanvas(canvas) end
@@ -3123,14 +3143,8 @@ local function showNotePrompt(quote, anchorRect, origin, done, gate)
       end
     end,
   }
-  -- 立刻收起被窗盖住的锚 canvas: 按已画位置直接藏, 不走 refresh/AX
-  for id, canvases in pairs(state.highlightCanvases) do
-    local items = state.highlightItems[id]
-    for i, canvas in ipairs(canvases) do
-      local rect = items and items[i] and items[i].rect
-      if rect and hiddenByNotePrompt(rect) then pcall(function() canvas:hide() end) end
-    end
-  end
+  -- 立刻收起被窗盖住的锚 canvas: 按已画位置直接藏, 不走 refresh/AX(UX#18: 留记号待补画还原)
+  K.promptSweep()
   scheduleRefresh() -- 流程挂起期间只记欠账
   state.ux6Last = { carrier = "webview", placement = frame.placement }
   K.spaceDriftWatch(view, state.ux6Last)
@@ -4984,6 +4998,13 @@ function M._testUx9()
                predictedDy = state.predictedDy, predictTimer = state.predictTimer,
                lastVerdict = state.lastVerdict, scrollTap = state.scrollTap,
                canvases = state.highlightCanvases, items = state.highlightItems }
+    end,
+    -- UX#18 测试口: 模拟输入窗开/关 + 开窗收起
+    setPromptFrame = function(f) state.notePrompt = f and { frame = f } or nil end,
+    promptSweep = function() K.promptSweep() end,
+    promptSwept = function() return K.promptSwept end,
+    seedHighlight = function(id, canvases, items)
+      state.highlightCanvases[id], state.highlightItems[id] = canvases, items
     end,
   }
 end

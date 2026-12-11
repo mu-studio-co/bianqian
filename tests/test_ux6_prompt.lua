@@ -290,8 +290,17 @@ assert(#got == 1 and got[1][2] == "快手" and #textPromptCalls == before)
 webviewMode = "ok"
 jsResult = "function"
 got = {}
+-- UX#18: 开窗即按已画位置收起被盖住的锚 canvas, 并按锚留记号(补画复用时据此还原)
+local U18 = controller._testUx9()
+local hid = {}
+local function fakeCanvas(name) return { hide = function() hid[name] = true end } end
+U18.seedHighlight("under", { fakeCanvas("under") }, { { rect = { x = 150, y = 250, w = 50, h = 21 } } })
+U18.seedHighlight("above", { fakeCanvas("above") }, { { rect = { x = 100, y = 200, w = 300, h = 21 } } })
 controller._testShowNotePrompt("q", { x = 100, y = 200, w = 300, h = 21 }, nil,
   function(b, n, r) table.insert(got, { b, n, r }) end)
+assert(hid.under and not hid.above, "开窗: 只收被盖住的")
+assert(U18.promptSwept().under == true and U18.promptSwept().above == nil, "UX#18 记号")
+U18.seedHighlight("under", nil, nil); U18.seedHighlight("above", nil, nil)
 -- 可见胶囊 = {90, 233, 320, 50}; 窗 = {66, 209, 368, 98}(四周 24 透明阴影位)
 assert(controller._testHiddenByNotePrompt({ x = 150, y = 250, w = 50, h = 21 }) == true)
 assert(controller._testHiddenByNotePrompt({ x = 80, y = 280, w = 20, h = 21 }) == true)  -- 擦边相交

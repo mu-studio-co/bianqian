@@ -254,7 +254,7 @@ assert(cf.w == 500 and cf.h == 400)
 assert(P.clampSettingsFrame(nil) == nil and P.clampSettingsFrame({}) == nil)
 
 -- 检查更新(v1.1.0 第六件): 版本解析/比较、地址白名单、回包结论
-assert(P.VERSION == "1.1.5")
+assert(P.VERSION == "1.1.6")
 assert(table.concat(P.parseVersion("v1.2.3"), ".") == "1.2.3" and table.concat(P.parseVersion("1.2"), ".") == "1.2.0")
 assert(table.concat(P.parseVersion("V2.0.0-rc1"), ".") == "2.0.0", "预发布后缀忽略")
 assert(P.parseVersion("latest") == nil and P.parseVersion(nil) == nil and P.parseVersion("") == nil)
