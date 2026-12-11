@@ -174,4 +174,28 @@ local moved = measureRow(6); moved.window_frame.h = 500
 _, miss = controller._testStoreCalibration(moved, origin, "S")
 assert(miss == "window-moved" and near(files[STATE].ax_calibration.top, 42), "量不出仍保旧")
 
+-- ⑩ UX#16: 落笔 x 与网格对账; 纵向判 top-range 的那一回横向连坐; 证据只记数字/枚举
+-- 网格 cellW=(1470-4)/160≈9.16: col 0..30 → x=2, w≈274.9
+reset(GOOD_METRICS)
+files[PENDING] = pendingFor(6, 6)
+local good = measureRow(6); good.bounds.x = FRAME.x + 3; good.bounds.w = 275
+_, miss = controller._testStoreCalibration(good, origin, "S")
+assert(miss == "ok" and files[PENDING].selection_spans.rows[1].source == "AXBoundsForRange", "对上账用 AX")
+ev = controller._testGeometryEvidence(origin)
+assert(ev.x_source == "ax" and type(ev.ax_dx_cells) == "number" and math.abs(ev.ax_dx_cells) < 1)
+files[PENDING] = pendingFor(6, 6)
+local wild = measureRow(6); wild.bounds.x = FRAME.x + 3; wild.bounds.w = 275; wild.bounds.y = FRAME.y + 900
+_, miss = controller._testStoreCalibration(wild, origin, "S")
+assert(miss == "top-range", tostring(miss))
+assert(files[PENDING].selection_spans.rows[1].source == "terminal-grid", "top-range 那一回横向也不信 AX")
+ev = controller._testGeometryEvidence(origin)
+assert(ev.x_source == "grid-ax-distrust", tostring(ev.x_source))
+for k, v in pairs(ev) do
+  assert(type(v) == "number" or (type(v) == "string" and v:match("^[a-z_-]+$")), "证据只许数字/枚举: " .. k)
+end
+-- 跨窗格/非单行: 不量 AX, 证据记 grid
+files[PENDING] = pendingFor(6, 8)
+controller._testStoreCalibration(measureRow(6), origin, "S")
+assert(controller._testGeometryEvidence(origin).x_source == "grid")
+
 print("UX#7 geometry fallback ok")

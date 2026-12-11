@@ -334,15 +334,17 @@ class ExportTest(DiagSandbox):
         path = self.tmp / "diag" / "ux5_ring.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"v": 1, "ring": [
-            {"stage": "mouse-down-rejected", "detail": "modifier-present", "t": 1000.5},
+            {"stage": "mouse-down-rejected", "detail": "modifier-present", "t": 1000.5,
+             "ev": "fai-fwn-pwi-inn-np0-cd0-g001"},
             {"stage": "verify-failed", "detail": "attempts", "zone": "no-input-row", "t": 1001},
             {"stage": "confirm-armed", "detail": "window-id-mismatch event=42 x=1,2", "t": 1002,
-             "quote": "secret text"},
+             "quote": "secret text", "ev": "x=1,2 secret"},
             {"detail": "no-stage", "t": 1003}, "junk"]}), encoding="utf-8")
         with mock.patch.object(capture_diag, "UX5_RING", path):
             data = capture_diag.build_export()
         self.assertEqual(data["ux5_ring"], [
-            {"stage": "mouse-down-rejected", "detail": "modifier-present", "t": 1000.5},
+            {"stage": "mouse-down-rejected", "detail": "modifier-present", "t": 1000.5,
+             "ev": "fai-fwn-pwi-inn-np0-cd0-g001"},
             {"stage": "verify-failed", "detail": "attempts", "zone": "no-input-row", "t": 1001},
             {"stage": "confirm-armed", "t": 1002}])
         self.assertNotIn("secret", json.dumps(data))

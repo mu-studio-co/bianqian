@@ -58,8 +58,8 @@ local anchors = {
   {
     id = "note0001",
     coord = {
-      start = { col = 8, visible_row = 5 },
-      ["end"] = { col = 24, visible_row = 5 },
+      start = { col = 11, visible_row = 5 }, -- UX#16: 与 AX 像素对得上账(网格 x≈100.5)
+      ["end"] = { col = 27, visible_row = 5 },
     },
     quote = "selected text",
     note = "keep the existing popup",
@@ -80,6 +80,22 @@ assert(status.popupsDrawn == 0)
 assert(status.displayCanvas == false)
 assert(status.highlightFrames.note0001.w == 144)
 assert(status.highlightFrames.note0001.x == 200)
+
+-- UX#16 自愈: 旧锚存的单行 AX 像素与网格对不上账(歪 9 格) → 按网格重画, 不再照歪值
+do
+  local bent = { id = "bent0001", quote = "q", note = "n",
+    coord = { start = { col = 11, visible_row = 7 }, ["end"] = { col = 27, visible_row = 7 } },
+    selection_spans = { version = 1, window_size = { w = 720, h = 420 },
+      rows = { { visible_row = 7, x = 20, w = 144, source = "AXBoundsForRange" } } } }
+  assert(controller._testRender(frame, stateData, { bent }, {}))
+  local f = controller.status().highlightFrames.bent0001
+  assert(math.abs(f.x - (100 + 2 + 11 * 8.95)) < 0.01, "按网格: " .. tostring(f.x))
+  -- 存的是网格/多行 span: 不动
+  bent.selection_spans.rows[1].source = "terminal-grid"
+  assert(controller._testRender(frame, stateData, { bent }, {}))
+  assert(controller.status().highlightFrames.bent0001.x == 120, "非 AX 存档照用")
+  assert(controller._testRender(frame, stateData, anchors, {}))
+end
 
 local highlight = created[#created]
 assert(#highlight.elements == 2)
@@ -193,26 +209,38 @@ status = controller.status()
 assert(math.abs(status.highlightFrames.stale001.w - 89.5) < 0.01)
 assert(math.abs(status.highlightFrames.stale001.x - 191.5) < 0.01)
 
--- Capture contract: single-line spans preserve the exact AX pixels (CJK and
--- proportional glyphs included); multi-line spans follow terminal cells.
-local cjkSpan = controller._testSelectionSpansFromCapture(
-  {
-    bounds = { x = 250, y = 300, w = 86, h = 20 },
-    window_frame = frame,
-  },
-  {
-    coord = {
-      start = { col = 12, visible_row = 6 },
-      ["end"] = { col = 18, visible_row = 6 },
-    },
-    grid = stateData.grid,
-  },
-  frame,
-  stateData
-)
+-- Capture contract: single-line spans keep the exact AX pixels when they agree
+-- with the terminal cells (within K.AX_X_TOL_CELLS); multi-line spans follow cells.
+-- 网格 cellW=8.95: col 16..26 → x≈145.2, w≈89.5
+local function capture(bounds, startCol, endCol, distrust)
+  return controller._testSelectionSpansFromCapture(
+    { bounds = bounds, window_frame = frame },
+    { coord = { start = { col = startCol, visible_row = 6 }, ["end"] = { col = endCol, visible_row = 6 } },
+      grid = stateData.grid },
+    frame, stateData, distrust)
+end
+local cjkSpan = capture({ x = 250, y = 300, w = 86, h = 20 }, 16, 26)
 assert(cjkSpan.rows[1].source == "AXBoundsForRange")
 assert(cjkSpan.rows[1].x == 150)
 assert(cjkSpan.rows[1].w == 86)
+local xe = controller._testXEvidence()
+assert(xe.x_source == "ax" and math.abs(xe.ax_dx_cells - 0.5) < 0.11, "对上账记 ax + 差几格")
+
+-- UX#16 用户真机: AX 往左偏(疑中文双宽按一字一格换算)→ 用网格, 证据记偏了几格
+local drifted = capture({ x = 100 + 145.2 - 6 * 8.95, y = 300, w = 89.5, h = 20 }, 16, 26)
+assert(drifted.rows[1].source == "terminal-grid", "AX 偏 6 格 → 网格")
+assert(math.abs(drifted.rows[1].x - (2 + 16 * 8.95)) < 0.01)
+xe = controller._testXEvidence()
+assert(xe.x_source == "grid-ax-off" and math.abs(xe.ax_dx_cells + 6) < 0.11, tostring(xe.ax_dx_cells))
+-- 宽度对不上也不信(左缘对、右缘差 3 格)
+local narrow = capture({ x = 100 + 145.2, y = 300, w = 89.5 - 3 * 8.95, h = 20 }, 16, 26)
+assert(narrow.rows[1].source == "terminal-grid" and controller._testXEvidence().x_source == "grid-ax-off")
+-- 容差内(差 1.9 格)仍信 AX: 不因内边距小误差退化
+local edge = capture({ x = 100 + 145.2 - 1.9 * 8.95, y = 300, w = 89.5, h = 20 }, 16, 26)
+assert(edge.rows[1].source == "AXBoundsForRange", "2 格内照用 AX")
+-- 同一回纵向判 AX 不自洽(top-range/span) → 横向连坐
+local tainted = capture({ x = 250, y = 300, w = 86, h = 20 }, 16, 26, true)
+assert(tainted.rows[1].source == "terminal-grid" and controller._testXEvidence().x_source == "grid-ax-distrust")
 
 local multilineSpan = controller._testSelectionSpansFromCapture(
   nil,

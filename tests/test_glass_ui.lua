@@ -58,7 +58,7 @@ local stateData = { session_id = "glass", grid = { cols = 80, rows = 20 } }
 local function anchor(rows)
   return {
     id = "n1", quote = "q", note = "n",
-    coord = { start = { col = 8, visible_row = 5 }, ["end"] = { col = 24, visible_row = 5 } },
+    coord = { start = { col = 11, visible_row = 5 }, ["end"] = { col = 27, visible_row = 5 } }, -- UX#16: 与 AX 对账
     selection_spans = { version = 1, window_size = { w = 720, h = 420 }, rows = rows },
   }
 end

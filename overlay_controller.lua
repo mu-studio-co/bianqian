@@ -458,11 +458,37 @@ local function gridSelectionSpans(coord, frame, grid, override)
   return spans
 end
 
-local function selectionSpansFromCapture(measurement, pending, frame, stateData)
+-- UX#16 横向漂移(用户 12/11 真机): 单行选区落笔 x 原先无条件信 AX bounds。AX 偶尔量歪
+-- (疑中文双宽字按一字一格换算, 往左偏; 同一回纵向标定常报 top-range), 歪值存进
+-- selection_spans 后每次重画都照它。现在与网格(iTerm API 的列坐标, 单位=格, 双宽准)对账:
+-- x 或宽度差超过 K.AX_X_TOL_CELLS 格 → 用网格; 纵向已判 AX 不自洽 → 直接用网格。
+K.AX_X_TOL_CELLS = 2
+K.AX_DISTRUST = { ["top-range"] = 1, span = 1 }
+function K.axAgreesWithGrid(ax, g, cellW)
+  if not g or not cellW or cellW <= 0 then return true, nil, nil end
+  local dx = (ax.x - g.x) / cellW
+  local dw = (ax.w - g.w) / cellW
+  return math.abs(dx) <= K.AX_X_TOL_CELLS and math.abs(dw) <= K.AX_X_TOL_CELLS, dx, dw
+end
+function K.gridCellW(frame, grid, override)
+  local cols = tonumber(grid and grid.cols)
+  if not cols or cols <= 0 or type(frame) ~= "table" then return nil end
+  local ov = type(override) == "table" and override or {}
+  local left = tonumber(ov.pad_left) or DEFAULT_PADDING.pad_left
+  local right = tonumber(ov.pad_right) or DEFAULT_PADDING.pad_right
+  local w = (tonumber(frame.w) - left - right) / cols
+  return w > 0 and w or nil
+end
+function K.round1x(v) return v and math.floor(v * 10 + 0.5) / 10 or nil end
+
+local function selectionSpansFromCapture(measurement, pending, frame, stateData, distrustAx)
   if type(pending) ~= "table" or type(frame) ~= "table" then return nil end
   local startCol, startRow, endCol, endRow = normalizedEndpoints(pending.coord)
   if not startCol then return nil end
+  local grid = pending.grid or stateData.grid
+  local gridSpans = gridSelectionSpans(pending.coord, frame, grid, stateData.padding_override)
   local spans = nil
+  local ev = { x_source = "grid" }
   if startRow == endRow and type(measurement) == "table"
       and type(measurement.bounds) == "table"
       and sameFrame(measurement.window_frame, frame, 2) then
@@ -471,18 +497,21 @@ local function selectionSpansFromCapture(measurement, pending, frame, stateData)
     if x and width and width > 0 then
       x = math.max(0, math.min(x, frame.w - 1))
       width = math.max(1, math.min(width, frame.w - x))
-      spans = {{
-        visible_row = math.floor(startRow),
-        x = x,
-        w = width,
-        source = "AXBoundsForRange",
-      }}
+      local ax = { visible_row = math.floor(startRow), x = x, w = width, source = "AXBoundsForRange" }
+      local agrees, dx, dw = K.axAgreesWithGrid(ax, gridSpans and gridSpans[1],
+        K.gridCellW(frame, grid, stateData.padding_override))
+      ev.ax_dx_cells, ev.ax_dw_cells = K.round1x(dx), K.round1x(dw)
+      if distrustAx then
+        ev.x_source = "grid-ax-distrust"
+      elseif not agrees then
+        ev.x_source = "grid-ax-off"
+      else
+        spans, ev.x_source = { ax }, "ax"
+      end
     end
   end
-  spans = spans or gridSelectionSpans(
-    pending.coord, frame, pending.grid or stateData.grid,
-    stateData.padding_override
-  )
+  state.lastXEvidence = ev
+  spans = spans or gridSpans
   if not spans or #spans == 0 then return nil end
   return {
     version = 1,
@@ -499,11 +528,6 @@ local function storeSelectionCalibration(measurement, origin, sessionId)
   local calibration, miss = nil, nil
   local selectionSpans = nil
   if pending and pending.session_id == sessionId and currentFrame then
-    selectionSpans = selectionSpansFromCapture(
-      measurement, pending, currentFrame, data
-    )
-    pending.selection_spans = selectionSpans
-    hs.json.write(pending, PENDING_PATH, true, true)
     if not measurement then
       miss = "no-ax-bounds"
     elseif not sameFrame(measurement.window_frame, currentFrame, 2) then
@@ -511,6 +535,12 @@ local function storeSelectionCalibration(measurement, origin, sessionId)
     else
       calibration, miss = calibrationFromSelection(measurement, pending, data.metrics)
     end
+    -- UX#16: 纵向已证明这一回 AX bounds 不自洽(top-range/span) → 横向也不信它
+    selectionSpans = selectionSpansFromCapture(
+      measurement, pending, currentFrame, data, K.AX_DISTRUST[miss] == 1
+    )
+    pending.selection_spans = selectionSpans
+    hs.json.write(pending, PENDING_PATH, true, true)
   end
   -- UX#7 第二病因: 量不出(跨行/AX 没给 bounds)时**保留旧标定**——旧码在这里
   -- 写 nil, 好的 top=42 被冲掉, 落到常数 top=2, 整屏高亮上移约两行。旧标定
@@ -1103,6 +1133,16 @@ local function selectionSpansForRender(anchor, windowFrame, geometry, tracking)
           w = width,
           source = raw.source or "stored-span",
         })
+      end
+    end
+    -- UX#16 自愈: 旧锚存的单行 AX 像素若与网格对不上账(超 K.AX_X_TOL_CELLS 格), 按网格重画
+    if #spans == 1 and spans[1].source == "AXBoundsForRange" then
+      local g = gridSelectionSpans(shiftedCoord(anchor.coord, delta), windowFrame,
+        { cols = geometry.cols, rows = geometry.rows },
+        { pad_left = geometry.left, pad_right = windowFrame.w - geometry.left - geometry.cols * geometry.cellW })
+      if g and #g == 1 and g[1].visible_row == spans[1].visible_row
+          and not K.axAgreesWithGrid(spans[1], g[1], geometry.cellW) then
+        return g
       end
     end
     if #spans > 0 then return spans end
@@ -2706,6 +2746,9 @@ local function geometryEvidence(origin)
       vsource = g.source, top = round1(g.top), cell_h = round1(g.cellH),
       grid_rows = tonumber(data.grid.rows), window_h = round1(frame.h),
       ax_capture = state.lastCalibrationMiss,
+      x_source = type(state.lastXEvidence) == "table" and state.lastXEvidence.x_source or nil,
+      ax_dx_cells = type(state.lastXEvidence) == "table" and state.lastXEvidence.ax_dx_cells or nil,
+      ax_dw_cells = type(state.lastXEvidence) == "table" and state.lastXEvidence.ax_dw_cells or nil,
       ax_reject = g.reject.ax, metrics_reject = g.reject.metrics,
       last_good_reject = g.reject.last_good,
       metrics_top = m and round1(m.top) or nil,
@@ -3760,13 +3803,13 @@ local function rangeChanged(before, after)
       or tonumber(before.length) ~= tonumber(after.length)
 end
 
-local function recordUx5(stage, detail)
+local function recordUx5(stage, detail, ev)
   state.ux5Last = {
     stage = stage,
     detail = detail,
     ts = os.time(),
   }
-  K.ux5Ring(stage, detail)
+  K.ux5Ring(stage, detail, ev)
 end
 
 -- UX#15b (12/03): ux5 诊断盲区——末次 stage 只在内存, 上游被拦现场破不了案。
@@ -3778,12 +3821,13 @@ K.UX5_RING_QUIET = { ["mouse-down-buffered"] = 1, ["drag-injected"] = 1, ["verif
 K.UX5_RING_ZONE = { ["verify-failed"] = 1, ["confirm-armed"] = 1, ["chrome-swipe"] = 1,
                     ["blank-swipe"] = 1 }
 state.ux5Ring = {}
-function K.ux5Ring(stage, detail)
+function K.ux5Ring(stage, detail, ev)
   local item = { stage = tostring(stage):match("^[%a][%w%-]*") or "?",
                  t = math.floor(clockNow() * 1000) / 1000 }
   local word = detail ~= nil and tostring(detail):match("^[%a][%w%-]*") or nil
   if word then item.detail = word:sub(1, 32) end
   if K.UX5_RING_ZONE[item.stage] and K.ux15Zone then item.zone = K.ux15Zone() end
+  if type(ev) == "string" and ev:match("^[%w%-]+$") then item.ev = ev:sub(1, 32) end
   table.insert(state.ux5Ring, item)
   while #state.ux5Ring > K.UX5_RING_SIZE do table.remove(state.ux5Ring, 1) end
   if not K.UX5_RING_QUIET[item.stage] then
@@ -3897,7 +3941,10 @@ function K.ux15GiveBack(late)
   K.ux15Count(okWrite and "clip-restored" or "clip-unavailable")
 end
 function K.ux15Try(window, pasteboardCount, chromeOnly)
-  if state.notePrompt or state.refreshHold or state.dialogGuard then return K.ux15Count("busy") end
+  -- UX#16: busy 拆桶(哪个闸拦的), 便于定位"重载才好"的僵位
+  if state.notePrompt then return K.ux15Count("busy-prompt") end
+  if state.refreshHold then return K.ux15Count("busy-hold") end
+  if state.dialogGuard then return K.ux15Count("busy-guard") end
   local t = state.lastTracker
   if type(t) ~= "table" or type(t.anchors) ~= "table" or next(t.anchors) == nil then
     return K.ux15Count("no-notes") -- 账里没锚(tracker 只跟在账锚)
@@ -3920,7 +3967,7 @@ function K.ux15Try(window, pasteboardCount, chromeOnly)
     return K.ux15Count("debounce")
   end
   local front = focusedITermWindow()
-  if not front or front:id() ~= window:id() then return K.ux15Count("busy") end
+  if not front or front:id() ~= window:id() then return K.ux15Count("busy-front") end
   state.ux15LastFire = now
   K.ux15Count("fired")
   if state.ux15Send then state.ux15Send() else K.ux15Send() end
@@ -4060,6 +4107,42 @@ local function foreignWindowOwns(windowId)
   return bundle ~= ITERM_BUNDLE_ID and bundle ~= HAMMERSPOON_BUNDLE_ID
 end
 
+-- UX#16 取证(只枚举/0-1, 不含文字与坐标): 划拉被拒那一刻的焦点现场。
+-- 格式 "fa?-fw?-pw?-in?-np?-cd?-g???", 一个字母一档: i=iTerm h=Hammerspoon o=别的 app n=无/认不出。
+--   fa 前台 app / fw focusedWindow 所属 / pw 指针下窗所属 / in 点在 focusedWindow 框内(1/0, 无窗 n)
+--   np 输入窗活着 / cd 卡片可见 / g = notePrompt|refreshHold|dialogGuard 三位
+function K.ownerCode(bundle)
+  if bundle == nil then return "n" end
+  if bundle == ITERM_BUNDLE_ID then return "i" end
+  if bundle == HAMMERSPOON_BUNDLE_ID then return "h" end
+  return "o"
+end
+function K.windowOwner(win)
+  if not win then return nil end
+  local ok, bundle = pcall(function() local app = win:application(); return app and app:bundleID() end)
+  return ok and bundle or nil
+end
+function K.rejectEvidence(eventWindowId, point)
+  local fa = ({ iterm = "i", hammerspoon = "h", other = "o", none = "n" })[K.frontKind()] or "n"
+  local okW, fwin = pcall(function() return hs.window.focusedWindow() end)
+  fwin = okW and fwin or nil
+  local pwin = nil
+  if eventWindowId and hs.window and hs.window.get then
+    local okP, w = pcall(hs.window.get, eventWindowId)
+    pwin = okP and w or nil
+  end
+  local inside = "n"
+  if fwin then
+    local okF, f = pcall(function() return fwin:frame() end)
+    inside = (okF and pointInFrame(point, f)) and "1" or "0"
+  end
+  local function bit(v) return v and "1" or "0" end
+  return string.format("fa%s-fw%s-pw%s-in%s-np%s-cd%s-g%s%s%s", fa,
+    K.ownerCode(K.windowOwner(fwin)), K.ownerCode(K.windowOwner(pwin)), inside,
+    bit(state.notePrompt), bit(K.card and K.card.visible == true),
+    bit(state.notePrompt), bit(state.refreshHold), bit(state.dialogGuard))
+end
+
 local function handleSelectionMouseEvent(event, eventType)
   local properties = hs.eventtap.event.properties
   if event:getProperty(properties.eventSourceUserData) == UX5_EVENT_MARKER then
@@ -4092,7 +4175,7 @@ local function handleSelectionMouseEvent(event, eventType)
     local flags = event:getFlags() or {}
     if not window then
       state.dragGesture = nil
-      recordUx5("mouse-down-rejected", "no-frontmost-iterm")
+      recordUx5("mouse-down-rejected", "no-frontmost-iterm", K.rejectEvidence(eventWindowId, point))
       return false
     end
     -- 门卫: id 相等走快速通道; 否则按几何判定。WP3 锚点 canvas 浮在 iTerm
@@ -4107,7 +4190,7 @@ local function handleSelectionMouseEvent(event, eventType)
         "window-id-mismatch event=%s expected=%s point=%s,%s",
         tostring(eventWindowId), tostring(expectedId),
         tostring(point and point.x), tostring(point and point.y)
-      ))
+      ), K.rejectEvidence(eventWindowId, point))
       return false
     end
     if clickState ~= 1 then
@@ -4976,9 +5059,10 @@ function M._testCalibrationFromSelection(measurement, pending, metrics)
   return calibrationFromSelection(measurement, pending, metrics)
 end
 
-function M._testSelectionSpansFromCapture(measurement, pending, frame, stateData)
-  return selectionSpansFromCapture(measurement, pending, frame, stateData)
+function M._testSelectionSpansFromCapture(measurement, pending, frame, stateData, distrustAx)
+  return selectionSpansFromCapture(measurement, pending, frame, stateData, distrustAx)
 end
+function M._testXEvidence() return state.lastXEvidence end
 
 function M._testRetryStartupFocus()
   return retryStartupFocus()

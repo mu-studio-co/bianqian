@@ -548,7 +548,7 @@ do
   local diskBefore = slurp(APPEARANCE)
   assert(W.openSettings() == "opened")
   local view = webviews[#webviews]
-  assert(view.htmlText:find('["version"]="1.1.3"', 1, true), "BOOT 带本地版本")
+  assert(view.htmlText:find('["version"]="1.1.4"', 1, true), "BOOT 带本地版本")
   assert(#gets == 0, "开设置窗不自查")
   local send = function(body) lastContent("bianqianSettings").callback({ body = body }) end
   local function lastScript() return view.scripts and view.scripts[#view.scripts] or "" end

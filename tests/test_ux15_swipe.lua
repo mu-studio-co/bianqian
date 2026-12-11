@@ -223,15 +223,18 @@ assert(sends == 1 and c("no-notes") == 1, "无便签无动作")
 U.setTracker(tracker())
 
 -- ⑨ 流程期(输入窗 / refreshHold / dialogGuard)不触发
-for _, flow in ipairs({ { prompt = { frame = { x = 0, y = 0, w = 1, h = 1 }, hasText = true } }, { hold = true }, { guard = true } }) do
-  U.setFlow(flow)
-  local busy0 = c("busy")
+-- UX#16: busy 按拦路的闸分桶(busy-hold / busy-guard), 下次"重载才好"能看出哪个闸僵了
+for _, case in ipairs({ { { prompt = { frame = { x = 0, y = 0, w = 1, h = 1 }, hasText = true } }, "busy-prompt" },
+                        { { hold = true }, "busy-hold" }, { { guard = true }, "busy-guard" } }) do
+  U.setFlow(case[1])
+  local busy0 = c(case[2])
   if swipe(100, 550, 300, 550) then
-    assert(sends == 1 and c("busy") == busy0 + 1, "流程期不触发")
+    assert(sends == 1 and c(case[2]) == busy0 + 1, "流程期不触发: " .. case[2])
   end
   U.setFlow({})
 end
-assert(sends == 1 and c("busy") == 2, "hold / guard 各记一次 busy(输入窗开着时 mouseDown 已被 UX#6 接走)")
+assert(sends == 1 and c("busy-hold") == 1 and c("busy-guard") == 1 and c("busy") == 0,
+  "hold / guard 各记一次且分桶(输入窗开着时 mouseDown 已被 UX#6 接走)")
 
 -- ⑩ 回到正常: 照样能贴(上面各闸没有留下脏状态)
 assert(swipe(100, 550, 300, 550))
@@ -376,12 +379,35 @@ down.properties[properties.mouseEventWindowUnderMousePointer] = 99
 controller._testUx5HandleEvent(down)
 last = U.ring()[#U.ring()]
 assert(last.detail == "window-id-mismatch", "detail 只留开头枚举词, 坐标/窗号不进: " .. tostring(last.detail))
+local EV = "^fa[ihon]%-fw[ihon]%-pw[ihon]%-in[01n]%-np[01]%-cd[01]%-g[01][01][01]$"
+-- UX#16: 拒单带焦点现场枚举(前台/焦点窗/指针下窗所属、点在不在框内、我方窗、三闸)
+assert(last.ev and last.ev:match(EV), "mismatch 带现场: " .. tostring(last.ev))
+assert(last.ev:find("fwi-pwn-in0", 1, true), "焦点窗是 iTerm、指针下认不出、点在框外: " .. last.ev)
 local disk = jsonWrites[ringPath]
 assert(disk and disk.ring[#disk.ring].detail == "window-id-mismatch", "终态落盘")
+assert(disk.ring[#disk.ring].ev == last.ev, "现场随终态落盘")
+-- 焦点窗不是 iTerm(Split View 下 AXFocusedWindow 拿空等): no-frontmost-iterm 也带现场
+do
+  local savedFocused = hs.window.focusedWindow
+  hs.window.focusedWindow = function() return nil end
+  controller._testUx5HandleEvent(event(types.leftMouseDown, 100, 100))
+  local r = U.ring()[#U.ring()]
+  assert(r.detail == "no-frontmost-iterm" and r.ev and r.ev:match(EV), tostring(r.ev))
+  assert(r.ev:find("fwn-pwn-inn", 1, true), "焦点窗为空 → fwn / inn: " .. r.ev)
+  -- 三闸各占一位(notePrompt | refreshHold | dialogGuard): 只开 hold → g010, 只开 guard → g001
+  U.setFlow({ hold = true })
+  controller._testUx5HandleEvent(event(types.leftMouseDown, 100, 100))
+  assert(U.ring()[#U.ring()].ev:match("%-g010$"), U.ring()[#U.ring()].ev)
+  U.setFlow({ guard = true })
+  controller._testUx5HandleEvent(event(types.leftMouseDown, 100, 100))
+  assert(U.ring()[#U.ring()].ev:match("%-np0%-cd0%-g001$"), U.ring()[#U.ring()].ev)
+  U.setFlow({})
+  hs.window.focusedWindow = savedFocused
+end
 local zoned = false
 for _, item in ipairs(disk.ring) do
   for k, v in pairs(item) do
-    assert(k == "stage" or k == "detail" or k == "zone" or k == "t", "环里只许四个字段: " .. k)
+    assert(k == "stage" or k == "detail" or k == "zone" or k == "ev" or k == "t", "环里只许五个字段: " .. k)
     if k == "t" then assert(type(v) == "number") else assert(type(v) == "string" and v:match("^[%a][%w%-]*$"), k .. "=" .. tostring(v)) end
   end
   if item.stage == "chrome-swipe" or item.stage == "verify-failed" or item.stage == "confirm-armed" then

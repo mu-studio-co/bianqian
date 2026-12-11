@@ -185,7 +185,7 @@ def read_focus_clear(limit: int = KEEP) -> list[dict]:
 
 
 def read_ux5_ring() -> list[dict]:
-    """UX#15b 划拉阶段环(Lua 写): 只放行 stage/detail/zone 枚举与时刻 t。"""
+    """UX#15b 划拉阶段环(Lua 写): 只放行 stage/detail/zone/ev 枚举与时刻 t。"""
     try:
         item = json.loads(UX5_RING.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, json.JSONDecodeError):
@@ -198,7 +198,7 @@ def read_ux5_ring() -> list[dict]:
         if not isinstance(entry, dict):
             continue
         clean = {}
-        for key in ("stage", "detail", "zone"):
+        for key in ("stage", "detail", "zone", "ev"):  # ev: UX#16 拒单焦点现场枚举
             value = entry.get(key)
             if isinstance(value, str) and _ENUM.match(value):
                 clean[key] = value

@@ -101,7 +101,7 @@ local CELL = (420 - 2 - 14) / 20 -- 常数几何(测试不给 metrics): top=2
 local function anchor(id, row)
   return {
     id = id,
-    coord = { start = { col = 8, visible_row = row }, ["end"] = { col = 24, visible_row = row } },
+    coord = { start = { col = 11, visible_row = row }, ["end"] = { col = 27, visible_row = row } }, -- UX#16: 与 AX 对账
     quote = "q", note = "n",
     selection_spans = { version = 1, window_size = { w = 720, h = 420 },
       rows = { { visible_row = row, x = 100, w = 144, source = "AXBoundsForRange" } } },
